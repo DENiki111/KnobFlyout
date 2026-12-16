@@ -46,7 +46,7 @@ namespace KnobFlyout.Osd
 
             const double art = 64;
             _art.Width = _art.Height = art;
-            _art.CornerRadius = new CornerRadius(8);
+            _art.CornerRadius = new CornerRadius(4); // innen = außen (18) − Abstand (14)
             _art.Clip = new RectangleGeometry(new Rect(0, 0, art, art), 8, 8);
             _art.Background = Hex(pal.ArtPlaceholder);
             _art.VerticalAlignment = VerticalAlignment.Center;
@@ -180,16 +180,18 @@ namespace KnobFlyout.Osd
 
             var pal = _pal!;
             string? activeAppId = ActiveSourceId;
+            var fit = new List<(FrameworkElement Item, TextBlock Label)>();
             foreach (var src in sources)
             {
                 bool active = src.AppId == activeAppId;
                 var fg = active ? Hex(pal.SegOnText ?? pal.Fg) : _fgBrush;
                 var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-                row.Children.Add(new TextBlock
+                var label = new TextBlock
                 {
                     Text = src.Label, FontFamily = _spec!.Font, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = fg,
                     VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                });
+                };
+                row.Children.Add(label);
                 if (src.IsPlaying && _showSourcePause)
                 {
                     var pauseDot = new TextBlock
@@ -200,7 +202,7 @@ namespace KnobFlyout.Osd
                     pauseDot.MouseLeftButtonDown += (_, e) => e.Handled = true;
                     pauseDot.MouseLeftButtonUp += (_, e) =>
                     {
-                        _media.PauseSource(src.Session);
+                        _media.PauseSource(src);
                         e.Handled = true;
                         ResetHideTimer();
                     };
@@ -218,15 +220,17 @@ namespace KnobFlyout.Osd
                     });
                 }
                 seg.Children.Add(new Border { Padding = new Thickness(6, 3, 6, 4), Child = row });
+                fit.Add((seg, label));
                 seg.MouseLeftButtonDown += (_, e) => e.Handled = true;
                 seg.MouseLeftButtonUp += (_, e) =>
                 {
-                    if (!active) _media.SwitchTo(src.Session);
+                    if (!active) _media.Pick(src);
                     e.Handled = true;
                     ResetHideTimer();
                 };
                 _segGrid.Children.Add(seg);
             }
+            FitSourceLabels(fit, reserve: 4, uniform: true); // gleich breite Segmente im Rahmen (Innenabstand 2)
         }
 
         /// <summary>Design-System: nach Ablauf der Anzeigedauer in HideMs verblassen (macOS langsam), dann ausblenden.</summary>

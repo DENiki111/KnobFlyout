@@ -11,7 +11,8 @@ namespace KnobFlyout.Config
     {
         public const string App = "app", Title = "title", Artist = "artist", Times = "times", Progress = "progress",
             Sources = "sources", Prev = "prev", Skip = "skip", Play = "play", Next = "next", More = "more",
-            SourcePause = "source_pause"; // Pause-Zeichen neben spielenden Quellen
+            SourcePause = "source_pause", // Pause-Zeichen neben spielenden Quellen
+            SourceCheck = "source_check"; // Häkchen an der gewählten Quelle (Material You)
 
         /// <summary>Schlüssel der eigenen Farben (Colors).</summary>
         public const string ColorBg = "bg", ColorFg = "fg", ColorSub = "sub", ColorAccent = "accent", ColorButton = "button", ColorTrack = "track",
@@ -41,6 +42,36 @@ namespace KnobFlyout.Config
 
         /// <summary>„…“-Knopf: "controls" (bei den Knöpfen) | "top" (oben rechts).</summary>
         [JsonPropertyName("more_pos"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MorePos { get; set; }
+
+        /// <summary>Größe des ganzen Flyouts in % (0 = 100 %): alles wächst gleichmäßig mit, das Design bleibt wie gestaltet.</summary>
+        [JsonPropertyName("zoom"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int Zoom { get; set; }
+
+        /// <summary>
+        /// Größe einzelner Teile in % (100 = wie im Design): App-Zeile, Interpret, Zeitleiste (Dicke), ProgressLength (Länge in % der
+        /// Breite), Zeiten, Quellen, „…“. Cover, Titel und Knöpfe haben ihre eigenen Werte (CoverSize, TitleSize, ButtonSize).
+        /// </summary>
+        [JsonPropertyName("sizes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, int>? Sizes { get; set; }
+
+        public const string ProgressLength = "progress_len";
+        public const int ZoomMin = 60, ZoomMax = 200, SizeMin = 50, SizeMax = 250, LengthMin = 20;
+        public const int CoverMin = 24, CoverMax = 200, TitleMin = 9, TitleMax = 36, ButtonMin = 50, ButtonMax = 200;
+
+        /// <summary>Zoom als Faktor (1 = wie im Design).</summary>
+        [JsonIgnore] public double Scale => Zoom > 0 ? Math.Clamp(Zoom, ZoomMin, ZoomMax) / 100.0 : 1;
+
+        public int SizeOf(string element)
+        {
+            int min = element == ProgressLength ? LengthMin : SizeMin, max = element == ProgressLength ? 100 : SizeMax;
+            return Sizes != null && Sizes.TryGetValue(element, out int pct) ? Math.Clamp(pct, min, max) : 100;
+        }
+
+        public void SetSize(string element, int pct)
+        {
+            var sizes = Sizes ?? new Dictionary<string, int>();
+            if (pct == 100) sizes.Remove(element);
+            else sizes[element] = pct;
+            Sizes = sizes.Count > 0 ? sizes : null;
+        }
 
         /// <summary>Eigene Farben dieses Designs (Schlüssel oben → Hex oder CoverColor); was fehlt, bleibt wie im Design. Das Design „Eigenes“ hat seine festen Farben in media_custom_*.</summary>
         [JsonPropertyName("colors"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, string>? Colors { get; set; }
@@ -90,17 +121,18 @@ namespace KnobFlyout.Config
             }
         }
 
-        /// <summary>Aufbau unverändert: Das Design bleibt genau wie gestaltet (Farben und das Pause-Zeichen ändern den Aufbau nicht).</summary>
+        /// <summary>Aufbau unverändert: Das Design bleibt genau wie gestaltet (Farben, Pause-Zeichen und Häkchen der Quellen ändern den Aufbau nicht).</summary>
         [JsonIgnore]
-        public bool IsDefault => Order == null && (Hidden == null || Hidden.All(h => h == SourcePause)) && Cover == null && CoverSize == 0 && TitleSize == 0
+        public bool IsDefault => Order == null && (Hidden == null || Hidden.All(h => h == SourcePause || h == SourceCheck)) && Cover == null && CoverSize == 0 && TitleSize == 0
             && Buttons == null && ButtonsAlign == null && ButtonSize == 0 && MorePos == null;
 
-        private static readonly string[] ContentElements = { Progress, Skip, More, Sources, SourcePause };
+        private static readonly string[] ContentElements = { Progress, Skip, More, Sources, SourcePause, SourceCheck };
 
         /// <summary>Nur die Inhalt-Schalter der Einstellungsseite sind geändert, kein Aufbau und keine Farben.</summary>
         [JsonIgnore]
         public bool OnlyContent => Template == null && Colors == null && Order == null && Cover == null && CoverSize == 0 && TitleSize == 0
-            && Buttons == null && ButtonsAlign == null && ButtonSize == 0 && MorePos == null && (Hidden == null || Hidden.All(ContentElements.Contains));
+            && Buttons == null && ButtonsAlign == null && ButtonSize == 0 && MorePos == null && Zoom == 0 && Sizes == null
+            && (Hidden == null || Hidden.All(ContentElements.Contains));
 
         /// <summary>Kopie, die nur die Inhalt-Schalter behält.</summary>
         public MediaLayout ContentOnly()

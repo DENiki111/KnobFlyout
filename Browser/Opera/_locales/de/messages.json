@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "KnobFlyout Browser-Bridge",
+    "description": "Name der Erweiterung"
+  },
+  "extDescription": {
+    "message": "Lässt den Lautstärke-Knopf von KnobFlyout den Videoplayer selbst regeln (YouTube, Twitch, Netflix …) statt den ganzen Browser.",
+    "description": "Kurzbeschreibung (Store, höchstens 132 Zeichen)"
+  }
+}

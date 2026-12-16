@@ -1,5 +1,6 @@
 ﻿using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -70,16 +71,160 @@ namespace KnobFlyout.Osd
             };
             if (enabled)
             {
-                row.MouseEnter += (_, _) => row.Background = _hover;
+                row.MouseEnter += (_, _) => { row.Background = _hover; CloseSub(); };
                 row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
                 row.MouseLeftButtonUp += (_, e) =>
                 {
                     e.Handled = true;
+                    CloseSub();
                     _close();
                     onClick();
                     _afterClick?.Invoke();
                 };
             }
+            _list.Children.Add(row);
+        }
+
+        /// <summary>
+        /// Zeile mit dem aktuellen Wert rechts (z. B. „Skip-Weite   10 s ›“): ein Klick schaltet zum nächsten Wert, das Menü bleibt
+        /// offen, damit man weiterklicken kann.
+        /// </summary>
+        public void ValueRow(string label, string? glyph, Func<string> value, Action next)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            if (glyph != null)
+            {
+                grid.Children.Add(new TextBlock
+                {
+                    Text = glyph, FontFamily = IconFont, FontSize = 12, Foreground = _look.Fg, VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
+            var text = new TextBlock { Text = label, FontSize = 13, Foreground = _look.Fg, VerticalAlignment = VerticalAlignment.Center };
+            var shown = new TextBlock
+            {
+                Text = value(), FontSize = 13, Foreground = _look.Fg, Opacity = 0.72, Margin = new Thickness(16, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            System.Windows.Documents.Typography.SetNumeralAlignment(shown, FontNumeralAlignment.Tabular);
+            if (_look.Font != null) text.FontFamily = shown.FontFamily = _look.Font;
+            var chevron = new TextBlock
+            {
+                Text = "", FontFamily = IconFont, FontSize = 10, Foreground = _look.Fg, Opacity = 0.72, // ChevronRight
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(text, 1);
+            Grid.SetColumn(shown, 2);
+            Grid.SetColumn(chevron, 3);
+            grid.Children.Add(text);
+            grid.Children.Add(shown);
+            grid.Children.Add(chevron);
+
+            var row = new Border
+            {
+                Child = grid, Padding = new Thickness(10, 7, 12, 7), CornerRadius = new CornerRadius(Math.Min(_look.Radius, 4)),
+                Background = Brushes.Transparent, Cursor = Cursors.Hand,
+                ToolTip = Loc.T("Klicken schaltet weiter", "Click for the next value"),
+            };
+            row.MouseEnter += (_, _) => { row.Background = _hover; CloseSub(); };
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                next();
+                shown.Text = value();
+                _afterClick?.Invoke();
+            };
+            _list.Children.Add(row);
+        }
+
+        /// <summary>Schalter-Zeile (Häkchen = an): ein Klick schaltet um, das Menü bleibt offen (Tray-Menü).</summary>
+        public void ToggleRow(string label, string glyph, Func<bool> isOn, Action toggle)
+        {
+            var mark = new TextBlock { FontFamily = IconFont, FontSize = 12, Foreground = _look.Fg, VerticalAlignment = VerticalAlignment.Center };
+            void Show() => mark.Text = isOn() ? "\uE73E" : glyph; // CheckMark bzw. Symbol
+            Show();
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.Children.Add(mark);
+            var text = new TextBlock { Text = label, FontSize = 13, Foreground = _look.Fg, VerticalAlignment = VerticalAlignment.Center };
+            if (_look.Font != null) text.FontFamily = _look.Font;
+            Grid.SetColumn(text, 1);
+            grid.Children.Add(text);
+            var row = new Border
+            {
+                Child = grid, Padding = new Thickness(10, 7, 16, 7), CornerRadius = new CornerRadius(Math.Min(_look.Radius, 4)),
+                Background = Brushes.Transparent, Cursor = Cursors.Hand,
+            };
+            row.MouseEnter += (_, _) => { row.Background = _hover; CloseSub(); };
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                toggle();
+                Show();
+                _afterClick?.Invoke();
+            };
+            _list.Children.Add(row);
+        }
+
+        private Popup? _sub;
+
+        /// <summary>Offenes Untermenü schließen (beim Überfahren einer anderen Zeile und wenn das Menü zugeht).</summary>
+        public void CloseSub()
+        {
+            if (_sub != null) _sub.IsOpen = false;
+            _sub = null;
+        }
+
+        /// <summary>
+        /// Zeile mit Untermenü (Wert rechts, z. B. „5 von 6 ›“): Überfahren oder Klick öffnet daneben ein Menü im selben Stil,
+        /// fill füllt es. Ändert sich dort etwas, wird der Wert neu angezeigt.
+        /// </summary>
+        public void SubmenuRow(string label, string? glyph, Func<string> value, Action<FlyoutMenu> fill)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            if (glyph != null)
+                grid.Children.Add(new TextBlock { Text = glyph, FontFamily = IconFont, FontSize = 12, Foreground = _look.Fg, VerticalAlignment = VerticalAlignment.Center });
+            var text = new TextBlock { Text = label, FontSize = 13, Foreground = _look.Fg, VerticalAlignment = VerticalAlignment.Center };
+            var shown = new TextBlock { Text = value(), FontSize = 13, Foreground = _look.Fg, Opacity = 0.72, Margin = new Thickness(16, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            if (_look.Font != null) text.FontFamily = shown.FontFamily = _look.Font;
+            var chevron = new TextBlock { Text = "\uE76C", FontFamily = IconFont, FontSize = 10, Foreground = _look.Fg, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(text, 1);
+            Grid.SetColumn(shown, 2);
+            Grid.SetColumn(chevron, 3);
+            grid.Children.Add(text);
+            grid.Children.Add(shown);
+            grid.Children.Add(chevron);
+            var row = new Border
+            {
+                Child = grid, Padding = new Thickness(10, 7, 12, 7), CornerRadius = new CornerRadius(Math.Min(_look.Radius, 4)),
+                Background = Brushes.Transparent, Cursor = Cursors.Hand,
+            };
+            void Open()
+            {
+                if (_sub?.IsOpen == true && _sub.PlacementTarget == row) return;
+                CloseSub();
+                var menu = new FlyoutMenu(_look, _close, () => { shown.Text = value(); _afterClick?.Invoke(); });
+                fill(menu);
+                _sub = new System.Windows.Controls.Primitives.Popup
+                {
+                    PlacementTarget = row, Placement = System.Windows.Controls.Primitives.PlacementMode.Right, HorizontalOffset = 4, VerticalOffset = -12,
+                    AllowsTransparency = true, StaysOpen = true, Child = menu.Build(),
+                };
+                _sub.IsOpen = true;
+            }
+            row.MouseEnter += (_, _) => { row.Background = _hover; Open(); };
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+            row.MouseLeftButtonUp += (_, e) => { e.Handled = true; Open(); };
             _list.Children.Add(row);
         }
 

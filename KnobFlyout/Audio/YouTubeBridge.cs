@@ -24,13 +24,14 @@ namespace KnobFlyout.Audio
     /// </summary>
     public sealed class YouTubeBridge : IDisposable
     {
-        public const int Port = 8975;
+        /// <summary>Port der Erweiterungen (Testprogramme setzen per Reflection einen eigenen, damit sich die echten Browser nicht verbinden).</summary>
+        public static int Port { get; private set; } = 8975;
         public const string Firefox = "firefox";
         public const string Chrome = "chrome";
         public const string Opera = "opera";
         public static readonly string[] Browsers = { Firefox, Chrome, Opera };
         /// <summary>Webseiten, die die Erweiterung erkennt (Namen wie in sites.js), einzeln abschaltbar über bridge_sites_off.</summary>
-        public static readonly string[] Sites = { "YouTube", "Twitch", "TikTok", "Instagram", "Netflix", "Prime Video", "Disney+", "Crunchyroll", "Joyn", "VOE" };
+        public static readonly string[] Sites = { "YouTube", "Twitch", "TikTok", "Instagram", "Netflix", "Prime Video", "Disney+", "Eurosport", "discovery+", "Crunchyroll", "Joyn", "VOE" };
         private const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
         private sealed class Tab
@@ -41,21 +42,52 @@ namespace KnobFlyout.Audio
             public string Title = "";
             public string Site = "YouTube"; // Erweiterung 1.0.x kennt nur YouTube und schickt keine Seite
             public DateTime PlayingSince;
+            public DateTime PausedAt = DateTime.MinValue; // zuletzt aufgehört zu spielen (nie gespielt = lange her)
             public int LastRid;     // zuletzt gesendeter Befehl
             public int AnsweredRid; // zuletzt beantworteter Befehl
+            // Fürs Flyout, wenn es diesen Tab zeigt (Erweiterung ab 1.3)
+            public string Artist = "";
+            public string? Art;
+            public double Pos, Dur;
+            public bool Live;
+            public DateTime PosAt = DateTime.UtcNow;
+            public bool Controllable; // meldet eine Position: Erweiterung ab 1.3 (kennt Play/Pause je Tab)
+            public double Rate = 1;   // Abspieltempo (Vorspulen)
         }
+
+        private static int _nextConnId;
 
         private sealed class Connection
         {
+            public readonly int Id = Interlocked.Increment(ref _nextConnId); // Teil des Tab-Schlüssels „Verbindung:Tab“
             public readonly WebSocket Socket;
             public string Browser; // Chromium-Verbindung wird bei "hello" ggf. zu Opera
+            public readonly string Origin; // chrome-extension://ID bzw. moz-extension://UUID
+            public string? Version;        // Version der Erweiterung aus dem Browserprofil (ExtensionVersion), null = unbekannt
             public readonly Dictionary<int, Tab> Tabs = new();
             public readonly Channel<string> Outbox = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
-            public Connection(WebSocket socket, string browser) { Socket = socket; Browser = browser; }
+            public Connection(WebSocket socket, string browser, string origin) { Socket = socket; Browser = browser; Origin = origin; }
         }
 
+        /// <summary>Länger ist kein Video, sondern ein Livestream, der eine Platzhalter-Dauer meldet (Twitch: bis 1,8e308 s).</summary>
+        private const double MaxVideoSeconds = 7 * 24 * 3600;
+
+        /// <summary>Ein Tab (bzw. Frame) mit Player, wie ihn die Erweiterung meldet. Key = „Verbindung:Tab“, eindeutig, solange der Tab besteht.</summary>
+        public sealed record BrowserTab(string Key, string Browser, string Site, string Title, string Artist, bool Playing, DateTime PlayingSince,
+            double Pos, double Dur, bool Live, DateTime PosAt, string? Art, bool Controllable, double Rate, DateTime PausedAt)
+        {
+            /// <summary>Position jetzt (beim Spielen seit der letzten Meldung weitergerechnet, mit dem Abspieltempo).</summary>
+            public double PositionNow => Math.Clamp(Pos + (Playing ? (DateTime.UtcNow - PosAt).TotalSeconds * Rate : 0), 0, Dur > 0 ? Dur : double.MaxValue);
+        }
+
+        /// <summary>Ein Tab hat sich gemeldet (Zustand, Antwort) oder ist weg. Läuft auf dem Empfangs-Thread.</summary>
+        public event Action? TabsChanged;
+
+        /// <summary>„Nur eine App steuern“: Tab, den der Knopf in diesem Browser regeln soll (Browser → Tab-Schlüssel), solange er spielt; null = der zuletzt gestartete.</summary>
+        public Func<string, string?>? PreferredTab { get; set; }
+
         /// <summary>Stand je Browser für die Statuszeile der Settings.</summary>
-        public sealed record BrowserStatus(string Browser, bool Connected, int Tabs, string? PlayingTitle);
+        public sealed record BrowserStatus(string Browser, bool Connected, int Tabs, string? PlayingTitle, string? Versions);
 
         private readonly object _lock = new();
         private readonly List<Connection> _conns = new();
@@ -63,6 +95,8 @@ namespace KnobFlyout.Audio
         private CancellationTokenSource? _cts;
         private int _rid;
         private readonly Dictionary<int, TaskCompletionSource<(double Pos, double Dur)?>> _seeks = new(); // offene Sprünge je rid
+        private readonly Dictionary<int, TaskCompletionSource<bool>> _rates = new(); // offene Tempo-Befehle je rid
+        private readonly Dictionary<int, TaskCompletionSource<bool>> _lives = new(); // offene Sprünge zu Live je rid
         private HashSet<string> _sitesOff = new(StringComparer.OrdinalIgnoreCase);
 
         public bool IsListening { get { lock (_lock) return _listener != null; } }
@@ -83,7 +117,9 @@ namespace KnobFlyout.Audio
             lock (_lock)
             {
                 var conns = _conns.Where(c => c.Browser == browser).ToList();
-                return new BrowserStatus(browser, conns.Count > 0, conns.Sum(c => c.Tabs.Count), PlayingTabLocked(browser)?.Tab.Title);
+                var versions = conns.Select(c => c.Version).OfType<string>().Distinct().ToList();
+                return new BrowserStatus(browser, conns.Count > 0, conns.Sum(c => c.Tabs.Count), PlayingTabLocked(browser)?.Tab.Title,
+                    versions.Count == 0 ? null : string.Join(", ", versions));
             }
         }
 
@@ -103,12 +139,6 @@ namespace KnobFlyout.Audio
             lock (_lock) return PlayingTabLocked(browser) != null;
         }
 
-        /// <summary>Seite des Players, den der Knopf in diesem Browser gerade regelt (YouTube, Crunchyroll, Twitch, VOE, Jellyfin) – Name fürs OSD.</summary>
-        public string? PlayingSite(string browser)
-        {
-            lock (_lock) return PlayingTabLocked(browser)?.Tab.Site;
-        }
-
         /// <summary>Neuer Wert sofort aus dem Cache (fürs OSD), der Befehl an den Tab geht asynchron raus.</summary>
         public int? ChangeVolume(string browser, int delta)
         {
@@ -120,6 +150,16 @@ namespace KnobFlyout.Audio
                 t.Volume = Math.Clamp(t.Volume + delta, 0, 100);
                 SendLocked(conn, id, t, "set", t.Volume);
                 return t.Volume;
+            }
+        }
+
+        /// <summary>Lautstärke und Stumm des Players, den der Knopf in diesem Browser regeln würde (nur lesen).</summary>
+        public (int Volume, bool Muted)? Current(string browser)
+        {
+            lock (_lock)
+            {
+                var pick = PlayingTabLocked(browser);
+                return pick == null ? null : (pick.Value.Tab.Volume, pick.Value.Tab.Muted);
             }
         }
 
@@ -189,9 +229,15 @@ namespace KnobFlyout.Audio
             return best;
         }
 
-        /// <summary>Spielen mehrere Tabs dieses Browsers, gewinnt der zuletzt gestartete. Abgeschaltete Webseiten zählen nicht.</summary>
+        /// <summary>
+        /// Spielen mehrere Tabs dieses Browsers, gewinnt der zuletzt gestartete – außer „Nur eine App steuern“ hat einen
+        /// davon gewählt (PreferredTab) und er spielt. Abgeschaltete Webseiten zählen nicht.
+        /// </summary>
         private (Connection Conn, int Id, Tab Tab)? PlayingTabLocked(string browser)
         {
+            if (PreferredTab?.Invoke(browser) is { } key && TabByKeyLocked(key) is { } chosen && chosen.Conn.Browser == browser
+                && chosen.Tab.Playing && !_sitesOff.Contains(chosen.Tab.Site))
+                return chosen;
             (Connection Conn, int Id, Tab Tab)? best = null;
             foreach (var c in _conns)
             {
@@ -201,6 +247,164 @@ namespace KnobFlyout.Audio
                         best = (c, id, t);
             }
             return best;
+        }
+
+        private (Connection Conn, int Id, Tab Tab)? TabByKeyLocked(string key)
+        {
+            int colon = key.IndexOf(':');
+            if (colon < 0 || !int.TryParse(key[..colon], out int connId) || !int.TryParse(key[(colon + 1)..], out int tabId)) return null;
+            foreach (var c in _conns)
+                if (c.Id == connId && c.Tabs.TryGetValue(tabId, out var t)) return (c, tabId, t);
+            return null;
+        }
+
+        private static BrowserTab Snapshot(Connection c, int id, Tab t) =>
+            new($"{c.Id}:{id}", c.Browser, t.Site, t.Title, t.Artist, t.Playing, t.PlayingSince, t.Pos, t.Dur, t.Live, t.PosAt, t.Art, t.Controllable, t.Rate, t.PausedAt);
+
+        /// <summary>
+        /// Tabs mit Player in diesem Browser (spielend und pausiert, abgeschaltete Webseiten nicht), in Startreihenfolge.
+        /// Für „Nur eine App steuern“ zählen nur Tabs mit Controllable (Erweiterung ab 1.3); ältere kennen Play/Pause je Tab nicht.
+        /// </summary>
+        public List<BrowserTab> Tabs(string browser)
+        {
+            lock (_lock)
+            {
+                if (_listener == null) return new();
+                var list = new List<BrowserTab>();
+                foreach (var c in _conns)
+                {
+                    if (c.Browser != browser) continue;
+                    foreach (var (id, t) in c.Tabs)
+                        if (!_sitesOff.Contains(t.Site)) list.Add(Snapshot(c, id, t));
+                }
+                return list.OrderBy(t => t.PlayingSince).ToList();
+            }
+        }
+
+        /// <summary>Ein Tab nach Schlüssel (null = weg).</summary>
+        public BrowserTab? FindTab(string key)
+        {
+            lock (_lock) return TabByKeyLocked(key) is { } p && !_sitesOff.Contains(p.Tab.Site) ? Snapshot(p.Conn, p.Id, p.Tab) : null;
+        }
+
+        /// <summary>
+        /// Tab für Skip und Vorspulen in diesem Browser: Titel passt zur Windows-Wiedergabe, sonst der spielende, wenn Windows
+        /// „spielt“ meldet. Nur Tabs einer Erweiterung ab 1.3 (Controllable); null = keiner.
+        /// </summary>
+        public string? TabFor(string browser, string? title, bool playing)
+        {
+            lock (_lock)
+            {
+                if (_listener == null) return null;
+                var pick = TabForTitleLocked(browser, title) ?? (playing ? PlayingTabLocked(browser) : null);
+                return pick is { } p && p.Tab.Controllable ? $"{p.Conn.Id}:{p.Id}" : null;
+            }
+        }
+
+        /// <summary>Abspieltempo dieses Tabs: speed &gt; 0 = so schnell (Vorspulen), 0 = wieder wie vorher. true = gesetzt.</summary>
+        public async Task<bool> RateTabAsync(string key, double speed, int timeoutMs = 700)
+        {
+            int rid;
+            TaskCompletionSource<bool> tcs;
+            lock (_lock)
+            {
+                if (_listener == null || TabByKeyLocked(key) is not { } p) return false;
+                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                rid = SendLocked(p.Conn, p.Id, p.Tab, "rate", speed);
+                _rates[rid] = tcs;
+            }
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+            lock (_lock) _rates.Remove(rid);
+            return done == tcs.Task && tcs.Task.Result;
+        }
+
+        /// <summary>
+        /// Version der Erweiterung im Browserprofil suchen (sie meldet sie nicht selbst). Der Browser schreibt eine eben
+        /// installierte Erweiterung erst nach einigen Sekunden in sein Profil (Chrome ~25 s) → mehrmals versuchen, solange verbunden.
+        /// Firefox schreibt vorübergehend geladene Add-ons (about:debugging) gar nicht ins Profil, deren Version bleibt unbekannt.
+        /// </summary>
+        private async Task FindVersionAsync(Connection conn)
+        {
+            foreach (int delay in new[] { 0, 3000, 7000, 20000, 30000 })
+            {
+                if (delay > 0) await Task.Delay(delay).ConfigureAwait(false);
+                string browser;
+                lock (_lock)
+                {
+                    if (!_conns.Contains(conn)) return;
+                    browser = conn.Browser;
+                }
+                string? version = await Task.Run(() => ExtensionVersion.Find(browser, conn.Origin)).ConfigureAwait(false);
+                if (version == null) continue;
+                lock (_lock) conn.Version = version;
+                Logger.Info($"YT-Bridge: {DisplayName(browser)}-Erweiterung Version {version}");
+                return;
+            }
+            Logger.Info($"YT-Bridge: Version der {DisplayName(conn.Browser)}-Erweiterung nicht gefunden");
+        }
+
+        /// <summary>
+        /// Livestream in diesem Tab zu Live springen lassen (wie „LIVE“ im Player). true = gesprungen; false = liegt schon auf Live,
+        /// kein Livestream, Erweiterung vor 1.3.5 oder keine Antwort.
+        /// </summary>
+        public async Task<bool> GoLiveTabAsync(string key, int timeoutMs = 700)
+        {
+            int rid;
+            TaskCompletionSource<bool> tcs;
+            lock (_lock)
+            {
+                if (_listener == null || TabByKeyLocked(key) is not { } p) return false;
+                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                rid = SendLocked(p.Conn, p.Id, p.Tab, "golive", 0);
+                _lives[rid] = tcs;
+            }
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+            lock (_lock) _lives.Remove(rid);
+            return done == tcs.Task && tcs.Task.Result;
+        }
+
+        /// <summary>Befehl an genau diesen Tab: play | pause | toggle | next | prev. false = Tab weg.</summary>
+        public bool Command(string key, string op)
+        {
+            lock (_lock)
+            {
+                if (TabByKeyLocked(key) is not { } p) return false;
+                SendLocked(p.Conn, p.Id, p.Tab, op, 0);
+                return true;
+            }
+        }
+
+        /// <summary>Sprung in genau diesem Tab: op "seek" (relativ, Sekunden) oder "seekto" (absolut). Neue Position und Dauer, oder null (geht dort nicht, keine Antwort).</summary>
+        public async Task<(double Pos, double Dur)?> SeekTabAsync(string key, string op, double value, int timeoutMs = 700)
+        {
+            int rid;
+            TaskCompletionSource<(double Pos, double Dur)?> tcs;
+            lock (_lock)
+            {
+                if (_listener == null || TabByKeyLocked(key) is not { } p) return null;
+                tcs = new TaskCompletionSource<(double Pos, double Dur)?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                rid = SendLocked(p.Conn, p.Id, p.Tab, op, Math.Round(value, 3));
+                _seeks[rid] = tcs;
+            }
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+            lock (_lock) _seeks.Remove(rid);
+            return done == tcs.Task ? tcs.Task.Result : null;
+        }
+
+        /// <summary>
+        /// Name fürs OSD: Seite des Players, den der Knopf regelt; spielen in diesem Browser mehrere Tabs und ist einer gewählt
+        /// („Nur eine App steuern“), dessen Titel, damit man Stream und Tutorial unterscheiden kann.
+        /// </summary>
+        public string? PlayingName(string browser)
+        {
+            lock (_lock)
+            {
+                var pick = PlayingTabLocked(browser);
+                if (pick == null) return null;
+                bool several = _conns.Where(c => c.Browser == browser).Sum(c => c.Tabs.Values.Count(t => t.Playing && !_sitesOff.Contains(t.Site))) > 1;
+                string title = pick.Value.Tab.Title.Trim();
+                return several && PreferredTab?.Invoke(browser) != null && title.Length > 0 ? title : pick.Value.Tab.Site;
+            }
         }
 
         private int SendLocked(Connection conn, int tabId, Tab t, string op, object value)
@@ -285,7 +489,7 @@ namespace KnobFlyout.Audio
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(
                         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"), ct);
 
-                    conn = new Connection(WebSocket.CreateFromStream(stream, true, null, TimeSpan.FromSeconds(30)), browser);
+                    conn = new Connection(WebSocket.CreateFromStream(stream, true, null, TimeSpan.FromSeconds(30)), browser, origin);
                     lock (_lock) _conns.Add(conn); // die Erweiterung schickt nach "hello" alle Tabs
 
                     _ = SendLoopAsync(conn, ct);
@@ -306,6 +510,7 @@ namespace KnobFlyout.Audio
                 {
                     lock (_lock) _conns.Remove(conn);
                     Logger.Info($"YT-Bridge: Verbindung zur {DisplayName(conn.Browser)}-Erweiterung getrennt");
+                    TabsChanged?.Invoke();
                     conn.Outbox.Writer.TryComplete();
                     conn.Socket.Dispose();
                 }
@@ -394,6 +599,7 @@ namespace KnobFlyout.Audio
                 if (conn.Browser == Chrome && r.TryGetProperty("browser", out var bn) && bn.ValueKind == JsonValueKind.String && bn.GetString() == Opera)
                     lock (_lock) conn.Browser = Opera;
                 Logger.Info($"YT-Bridge: {DisplayName(conn.Browser)}-Erweiterung verbunden");
+                _ = FindVersionAsync(conn);
                 return;
             }
             string name = DisplayName(conn.Browser);
@@ -428,6 +634,10 @@ namespace KnobFlyout.Audio
                         note = "Skip auf dieser Seite nicht möglich, springe über Windows";
                     }
                 }
+                if (type == "res" && r.TryGetProperty("rid", out var rr) && rr.TryGetInt32(out int rateRid) && _rates.Remove(rateRid, out var rateTcs))
+                    rateTcs.TrySetResult(r.TryGetProperty("rated", out var rd) && rd.ValueKind == JsonValueKind.True);
+                if (type == "res" && r.TryGetProperty("rid", out var lr) && lr.TryGetInt32(out int liveRid) && _lives.Remove(liveRid, out var liveTcs))
+                    liveTcs.TrySetResult(r.TryGetProperty("wentlive", out var wl) && wl.ValueKind == JsonValueKind.True);
                 var tabs = conn.Tabs;
                 if (type == "gone" || (type == "res" && !(r.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)))
                 {
@@ -442,6 +652,7 @@ namespace KnobFlyout.Audio
                 }
             }
             if (note != null) Logger.Info($"YT-Bridge {name}: {note}");
+            if (type is "state" or "res" or "gone") TabsChanged?.Invoke();
         }
 
         /// <summary>Zustand aus einer state-/res-Meldung übernehmen (unter _lock). Liefert eine Protokollzeile bei Play/Pause.</summary>
@@ -461,11 +672,24 @@ namespace KnobFlyout.Audio
                 if (r.TryGetProperty("muted", out var mu)) t.Muted = mu.ValueKind == JsonValueKind.True;
             }
             if (r.TryGetProperty("title", out var ti) && ti.ValueKind == JsonValueKind.String) t.Title = ti.GetString() ?? "";
+            if (r.TryGetProperty("artist", out var ar) && ar.ValueKind == JsonValueKind.String) t.Artist = ar.GetString() ?? "";
+            if (r.TryGetProperty("art", out var aw)) t.Art = aw.ValueKind == JsonValueKind.String ? aw.GetString() : null;
+            if (r.TryGetProperty("pos", out var ps) && ps.TryGetDouble(out double pos))
+            {
+                t.Pos = pos;
+                t.PosAt = DateTime.UtcNow;
+                t.Controllable = true;
+            }
+            if (r.TryGetProperty("dur", out var du) && du.TryGetDouble(out double tdur)) t.Dur = tdur;
+            if (r.TryGetProperty("live", out var li)) t.Live = li.ValueKind == JsonValueKind.True;
+            if (t.Dur > MaxVideoSeconds) { t.Dur = 0; t.Live = true; } // Livestream über Media Source (z. B. Twitch): riesige Dauer statt „unendlich“
+            if (r.TryGetProperty("rate", out var ra) && ra.TryGetDouble(out double rate) && rate > 0) t.Rate = rate;
             if (r.TryGetProperty("site", out var si) && si.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(si.GetString())) t.Site = si.GetString()!;
             bool playing = r.TryGetProperty("playing", out var pl) && pl.ValueKind == JsonValueKind.True;
             string? note = playing == t.Playing ? null
                 : $"Tab {tabId} {(playing ? "spielt" : "pausiert")} ({t.Site}): {t.Title} (Lautstärke {t.Volume}{(t.Muted ? ", stumm" : "")})";
             if (playing && !t.Playing) t.PlayingSince = DateTime.UtcNow;
+            if (!playing && t.Playing) t.PausedAt = DateTime.UtcNow;
             t.Playing = playing;
             return note;
         }

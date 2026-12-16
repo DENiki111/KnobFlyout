@@ -1,5 +1,6 @@
 ﻿using System.Windows;
 using System.Windows.Threading;
+using KnobFlyout.Audio;
 using KnobFlyout.Config;
 
 namespace KnobFlyout.Osd
@@ -15,6 +16,7 @@ namespace KnobFlyout.Osd
     {
         private const string ProfileCardKey = "__profile__";
         private const string LockKeyCardKey = "__lockkey__";
+        private const string ActionCardKey = "__action__";
         private const string SnapCardKey = "__snap__";
         private const int ProfileDurationMs = 1800;
 
@@ -31,14 +33,16 @@ namespace KnobFlyout.Osd
             _timer.Tick += (_, _) =>
             {
                 _timer.Stop();
+                // Wird gerade eine Karte gezogen, erst danach ausblenden (sonst hängt das Ziehen an einem verschwundenen Fenster)
+                if (_cards.Values.Any(c => c.IsDragging)) { RestartTimer(1000); return; }
                 HideAll();
             };
         }
 
-        /// <summary>Entspricht osd_show(results, muted=...).</summary>
-        public void Show(IReadOnlyList<(string Name, int Value)> results, bool muted)
+        /// <summary>Entspricht osd_show(results, muted=...). target: „Nur eine App steuern“ mit mehreren Apps – die Karte zeigt die Auswahl.</summary>
+        public void Show(IReadOnlyList<(string Name, int Value)> results, bool muted, TargetSelection? target = null)
         {
-            _dispatcher.BeginInvoke(new Action(() => ShowCore(results, muted)));
+            _dispatcher.BeginInvoke(new Action(() => ShowCore(results, muted, target)));
         }
 
         /// <summary>Entspricht osd_profile_switch().</summary>
@@ -47,7 +51,7 @@ namespace KnobFlyout.Osd
             _dispatcher.BeginInvoke(new Action(ShowProfileCore));
         }
 
-        private void ShowCore(IReadOnlyList<(string Name, int Value)> results, bool muted)
+        private void ShowCore(IReadOnlyList<(string Name, int Value)> results, bool muted, TargetSelection? target)
         {
             try
             {
@@ -55,20 +59,24 @@ namespace KnobFlyout.Osd
                 if (!cfg.Osd || results.Count == 0) return;
 
                 // Nur eine Karte: dieselbe App aktualisieren, sonst die alte Karte durch eine neue ersetzen.
+                // Mit Auswahl der Ziel-App bleibt es eine Karte, auch wenn die Wahl wechselt (Pills: solange dieselben Apps).
                 var (name, value) = results[0];
-                string key = "vol:" + name.ToLowerInvariant();
+                string key = target == null ? "vol:" + name.ToLowerInvariant()
+                    : "vol:@" + target.Mode + (target.Mode == "pills" ? ":" + string.Join("|", target.Apps).ToLowerInvariant() : "");
                 RemoveAllExcept(key);
                 if (!_cards.TryGetValue(key, out var card))
                 {
-                    card = OsdCard.CreateVolume(cfg, name);
+                    card = OsdCard.CreateVolume(cfg, name, target);
                     Wire(card);
                     _cards[key] = card;
                     _order.Add(key);
                 }
+                if (target != null) card.SetTarget(target);
                 card.UpdateVolume(results.Count > 1 ? $"{name} +{results.Count - 1}" : name, value, muted);
 
                 Restack(cfg);
-                RestartTimer(cfg.OsdDuration);
+                if (card.SelectsTarget && card.IsMouseOver) _timer.Stop(); // Maus auf der Karte (Auswahl): bleibt, bis sie weggeht (Wire)
+                else RestartTimer(cfg.OsdDuration);
             }
             catch (Exception ex)
             {
@@ -101,6 +109,34 @@ namespace KnobFlyout.Osd
             catch (Exception ex)
             {
                 Logger.Error($"OSD lock key: {ex.Message}");
+            }
+        }
+
+        /// <summary>Oberste sichtbare Karte (null = keine).</summary>
+        public OsdCard? TopCard => _order.Count > 0 && _cards.TryGetValue(_order[0], out var c) && c.IsVisible ? c : null;
+
+        /// <summary>
+        /// Kurze Karte für die Aktion eines eigenen Hotkeys (Rückmeldung), mindestens minMs sichtbar (der Leuchtrand läuft so lange).
+        /// Liefert die Karte, null = OSD aus. Nur auf dem UI-Thread aufrufen.
+        /// </summary>
+        public OsdCard? ShowAction(string glyph, string text, bool? state, int minMs)
+        {
+            try
+            {
+                var cfg = ConfigManager.Load();
+                if (!cfg.Osd) return null;
+                RemoveAllExcept(null); // nur eine Karte: vorherige verschwindet
+                var card = _cards[ActionCardKey] = OsdCard.CreateAction(cfg, glyph, text, state);
+                Wire(card);
+                _order.Insert(0, ActionCardKey);
+                Restack(cfg);
+                RestartTimer(Math.Max(ProfileDurationMs, minMs));
+                return card;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"OSD Aktion: {ex.Message}");
+                return null;
             }
         }
 
@@ -189,7 +225,7 @@ namespace KnobFlyout.Osd
                     // genau dort bleibt, wo er losgelassen wurde.
                     double mediaTop = cfg.MediaCombinedSide == "above"
                         ? anchorY - gap - MediaHeight()
-                        : anchorY + _order.Count * (h + gap);
+                        : anchorY + StackHeight(cfg) + gap;
                     cfg.MediaOsdX = (int)Math.Round(x - Placement.CombinedOffset(cfg, OsdCard.Dims(cfg).W));
                     cfg.MediaOsdY = (int)Math.Round(mediaTop);
                     cfg.MediaCornerPreset = "custom"; // selbst verschoben → keine Ecken-Voreinstellung mehr
@@ -231,16 +267,18 @@ namespace KnobFlyout.Osd
         /// </summary>
         private void Restack(AppConfig cfg)
         {
-            var (_, h, gap) = OsdCard.Dims(cfg);
+            var (_, _, gap) = OsdCard.Dims(cfg);
             int n = _order.Count;
 
             var (x, top) = StackOrigin(cfg);
 
+            double y = top;
             for (int i = 0; i < n; i++)
             {
                 if (!_cards.TryGetValue(_order[i], out var card)) continue;
                 card.Left = x;
-                card.Top = top + i * (h + gap);
+                card.Top = y;
+                y += card.Height + gap;
                 if (!card.IsVisible)
                 {
                     card.Show();
@@ -302,17 +340,19 @@ namespace KnobFlyout.Osd
         /// <summary>Wo das gerade unsichtbare Media-Flyout erscheinen würde (wie MediaOsd.ApplyPosition).</summary>
         private Rect ExpectedMediaRect(AppConfig cfg)
         {
-            var size = new Size(MediaOsd.FlyoutWidth, _lastMediaHeight);
+            var size = new Size(MediaOsd.FlyoutWidthFor(cfg), _lastMediaHeight);
             var p = Placement.Clamp(new Rect(Placement.MediaAnchor(cfg, size.Width, size.Height), size));
             return new Rect(p, size);
         }
 
-        /// <summary>Höhe des Stapels (mindestens eine Karte).</summary>
+        /// <summary>Höhe des Stapels (mindestens eine Karte). Echte Kartenhöhe: Mit App-Pills ist die Lautstärke-Karte höher.</summary>
         private double StackHeight(AppConfig cfg)
         {
             var (_, h, gap) = OsdCard.Dims(cfg);
-            int n = Math.Max(1, _order.Count);
-            return n * (h + gap) - gap;
+            if (_order.Count == 0) return h;
+            double total = -gap;
+            foreach (var key in _order) total += (_cards.TryGetValue(key, out var card) ? card.Height : h) + gap;
+            return total;
         }
 
         /// <summary>Bildschirm-Rechteck des sichtbaren Stapels (null = keine Karte sichtbar).</summary>
@@ -341,6 +381,18 @@ namespace KnobFlyout.Osd
             {
                 point.MediaX = (int)Math.Round(media.X);
                 point.MediaY = (int)Math.Round(media.Y);
+            }
+            // Steht der Platz auf einer Kachel, merkt sich die Position die Kachel: dann wird sie nach jedem
+            // Auflösungswechsel neu berechnet statt umgerechnet (SnapPoints)
+            if (SnapPoints.IsTile(cfg.OsdCornerPreset) && !cfg.SnapIndependent)
+            {
+                point.OsdTile = cfg.OsdCornerPreset;
+                point.OsdDevice = cfg.OsdMonitor ?? "";
+            }
+            if (SnapPoints.IsTile(cfg.MediaCornerPreset) && !cfg.SnapIndependent)
+            {
+                point.MediaTile = cfg.MediaCornerPreset;
+                point.MediaDevice = cfg.MediaMonitor ?? "";
             }
             return point;
         }
@@ -390,7 +442,7 @@ namespace KnobFlyout.Osd
 
             double y = above ? top - gap - mediaHeight : bottom + gap; // "oben": Höhe wächst nach oben (SizeChanged)
             double mediaX = x - Placement.CombinedOffset(cfg, w); // ggf. mittig unter/über dem OSD (Design-System)
-            double clampedX = Placement.Clamp(new Rect(mediaX, top, MediaOsd.FlyoutWidth, 1)).X; // breiter als der Stapel → nicht rechts raus
+            double clampedX = Placement.Clamp(new Rect(mediaX, top, MediaOsd.FlyoutWidthFor(cfg), 1)).X; // breiter als der Stapel → nicht rechts raus
             return (new Point(clampedX, y), above);
         }
 
@@ -432,6 +484,14 @@ namespace KnobFlyout.Osd
         private void Wire(OsdCard card)
         {
             card.Dragged += OnCardDragged;
+            card.TargetCycleRequested += dir => TargetCycleRequested?.Invoke(dir);
+            card.TargetPickRequested += app => TargetPickRequested?.Invoke(app);
+            if (card.SelectsTarget)
+            {
+                // Zum Wählen braucht man Zeit: Solange die Maus auf der Karte ist, blendet sie nicht aus.
+                card.MouseEnter += (_, _) => _timer.Stop();
+                card.MouseLeave += (_, _) => { if (_cards.ContainsValue(card)) RestartTimer(ConfigManager.Load().OsdDuration); };
+            }
             card.DismissRequested += () =>
             {
                 HideNow();
@@ -448,5 +508,11 @@ namespace KnobFlyout.Osd
 
         /// <summary>Der Nutzer hat den Stapel per Klick ausgeblendet (cfg.ClickToDismiss).</summary>
         public event Action? Dismissed;
+
+        /// <summary>„Nur eine App steuern“: Klick bzw. Mausrad auf der Lautstärke-Karte – nächste (+1) oder vorige (−1) App wird Ziel.</summary>
+        public event Action<int>? TargetCycleRequested;
+
+        /// <summary>„Nur eine App steuern“: Pill einer App auf der Lautstärke-Karte angeklickt.</summary>
+        public event Action<string>? TargetPickRequested;
     }
 }

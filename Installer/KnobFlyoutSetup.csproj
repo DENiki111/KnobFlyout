@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <!--
     Installer für KnobFlyout: eine einzige exe (dist\KnobFlyout-Setup.exe), die die App eingebettet mitbringt.
@@ -16,7 +16,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
-    <Version>1.6.1</Version>
+    <Version>1.7.0</Version>
     <Product>KnobFlyout</Product>
     <Company>KnobFlyout</Company>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -32,6 +32,12 @@
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <!-- Bild der Willkommensseite (echtes Flyout + OSD, gerendert aus der App) -->
+  <ItemGroup>
+    <EmbeddedResource Include="welcome_de.png" LogicalName="welcome_de.png" />
+    <EmbeddedResource Include="welcome_en.png" LogicalName="welcome_en.png" />
   </ItemGroup>
 
   <!-- Programmdateien nur im Release-Build einbetten (Debug = nur Oberfläche testen, ohne Veröffentlichen). -->

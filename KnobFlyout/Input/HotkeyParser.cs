@@ -128,5 +128,19 @@ namespace KnobFlyout.Input
             }
             return (mods, main);
         }
+
+        /// <summary>
+        /// Wie Parse, aber auch eine Modifier-Taste allein ist eine Taste (eigene Hotkeys: z. B. „ctrl“ viermal drücken):
+        /// Besteht der Text nur aus Modifiern, ist der zuletzt genannte die Taste, die übrigen müssen dabei gehalten werden.
+        /// </summary>
+        public static (HashSet<int> Mods, int Main) ParseAny(string? s)
+        {
+            var (mods, main) = Parse(s);
+            if (main != 0 || mods.Count == 0) return (mods, main);
+            int last = Parse(s!.Split('+')[^1]).Mods.FirstOrDefault();
+            if (last == 0) return (new HashSet<int>(), 0);
+            mods.Remove(last);
+            return (mods, last);
+        }
     }
 }

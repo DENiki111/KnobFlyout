@@ -1,6 +1,6 @@
 # KnobFlyout Browser-Bridge – Privacy Policy
 
-Last updated: 19 November 2026 · *Deutsche Fassung weiter unten.*
+Last updated: 21 November 2026 · *Deutsche Fassung weiter unten.*
 
 ## The short version
 
@@ -47,7 +47,7 @@ On YouTube, a small script runs inside the page so it can use the YouTube player
 
 Everything goes only to KnobFlyout on the same computer, over a local connection to `ws://127.0.0.1:8975`. The address 127.0.0.1 only exists inside your own computer, so other devices on your network or the internet can't reach it. KnobFlyout only accepts connections from browser extensions (origin `chrome-extension://` or `moz-extension://`), not from normal websites.
 
-KnobFlyout sends commands back to the extension: change the volume, mute, play, pause, jump to a position, change the speed, and next or previous video on YouTube. The extension carries them out on the video and nothing else.
+KnobFlyout sends commands back to the extension: change the volume, mute, play, pause, jump to a position, jump to live in a live stream, change the speed, and next or previous video on YouTube. The extension carries them out on the video and nothing else.
 
 If KnobFlyout isn't running, the extension just keeps trying to reach it every few seconds. Nothing is sent anywhere else in the meantime.
 
@@ -92,7 +92,7 @@ If the extension changes in a way that affects this policy, I update this page a
 
 # KnobFlyout Browser-Bridge – Datenschutzerklärung
 
-Stand: 19. November 2026
+Stand: 21. November 2026
 
 ## Kurz gesagt
 
@@ -139,7 +139,7 @@ Auf YouTube läuft ein kleines Skript in der Seite selbst, damit es die eigenen 
 
 Alles geht nur an KnobFlyout auf demselben Computer, über eine lokale Verbindung zu `ws://127.0.0.1:8975`. Die Adresse 127.0.0.1 gibt es nur innerhalb deines eigenen Computers, andere Geräte in deinem Netzwerk oder im Internet kommen da nicht dran. KnobFlyout nimmt nur Verbindungen von Browser-Erweiterungen an (Herkunft `chrome-extension://` oder `moz-extension://`), nicht von normalen Webseiten.
 
-KnobFlyout schickt Befehle an die Erweiterung zurück: Lautstärke ändern, stumm schalten, abspielen, pausieren, an eine Stelle springen, Tempo ändern und bei YouTube nächstes oder vorheriges Video. Die Erweiterung führt sie am Video aus und sonst nichts.
+KnobFlyout schickt Befehle an die Erweiterung zurück: Lautstärke ändern, stumm schalten, abspielen, pausieren, an eine Stelle springen, im Livestream zu Live springen, Tempo ändern und bei YouTube nächstes oder vorheriges Video. Die Erweiterung führt sie am Video aus und sonst nichts.
 
 Läuft KnobFlyout nicht, versucht die Erweiterung nur alle paar Sekunden, es zu erreichen. In der Zwischenzeit wird nichts woandershin geschickt.
 

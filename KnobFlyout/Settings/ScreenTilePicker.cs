@@ -175,6 +175,17 @@ namespace KnobFlyout.Settings
 
         private int MonitorIndex(string? device) => MonitorIndexOf(_monitors, device);
 
+        /// <summary>Bildschirm-Auswahl ausblenden (gespeicherte Positionen: Bildschirme als Knöpfe außerhalb).</summary>
+        public void HideMonitorChoice() => _monitorCombo.Visibility = Visibility.Collapsed;
+
+        /// <summary>Diesen Bildschirm in den Kacheln zeigen, ohne Changed auszulösen.</summary>
+        public void ShowMonitor(string device)
+        {
+            _silent = true;
+            try { _monitorCombo.SelectedIndex = MonitorIndex(device); }
+            finally { _silent = false; }
+        }
+
         public static string TileName(string preset) => preset switch
         {
             "top_left" => T("Oben links", "Top left"),

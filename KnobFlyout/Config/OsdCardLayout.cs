@@ -27,7 +27,37 @@ namespace KnobFlyout.Config
         /// <summary>Inhalt der ganzen Karte „left“ | „center“ | „right“ (null = wie im Design, die Leiste füllt den Platz).</summary>
         [JsonPropertyName("align"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Align { get; set; }
 
-        [JsonIgnore] public bool IsEmpty => Template == null && Order == null && Hidden == null && Align == null;
+        /// <summary>Größe der ganzen Karte in % (0 = 100 %): alles wächst gleichmäßig mit, das Design bleibt wie gestaltet.</summary>
+        [JsonPropertyName("zoom"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int Zoom { get; set; }
+
+        /// <summary>Größe einzelner Teile in % als „karte.teil“ (bei der Leiste: Dicke; „karte.bar_len“ = Länge in % der Kartenbreite, 100 = füllt).</summary>
+        [JsonPropertyName("sizes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, int>? Sizes { get; set; }
+
+        public const string BarLength = "bar_len";
+        public const int ZoomMin = 60, ZoomMax = 200, SizeMin = 50, SizeMax = 250, LengthMin = 20;
+
+        [JsonIgnore] public bool IsEmpty => Template == null && Order == null && Hidden == null && Align == null && Zoom == 0 && Sizes == null;
+
+        /// <summary>Zoom als Faktor (1 = wie im Design).</summary>
+        [JsonIgnore] public double Scale => Zoom > 0 ? Math.Clamp(Zoom, ZoomMin, ZoomMax) / 100.0 : 1;
+
+        /// <summary>Größe eines Teils in % (100 = wie im Design); Länge der Leiste über BarLength.</summary>
+        public int SizeOf(string kind, string part)
+        {
+            int min = part == BarLength ? LengthMin : SizeMin, max = part == BarLength ? 100 : SizeMax;
+            return Sizes != null && Sizes.TryGetValue(kind + "." + part, out int pct) ? Math.Clamp(pct, min, max) : 100;
+        }
+
+        public void SetSize(string kind, string part, int pct)
+        {
+            var sizes = Sizes ?? new Dictionary<string, int>();
+            if (pct == 100) sizes.Remove(kind + "." + part);
+            else sizes[kind + "." + part] = pct;
+            Sizes = sizes.Count > 0 ? sizes : null;
+        }
+
+        /// <summary>Hat diese Karte eigene Größen (dann steht sie in einer Zeile wie beim eigenen Aufbau)?</summary>
+        public bool HasSizes(string kind) => Sizes != null && Sizes.Keys.Any(k => k.StartsWith(kind + ".") && Sizes[k] != 100);
 
         public bool Shows(string kind, string part) => Hidden?.Contains(kind + "." + part) != true;
 
@@ -65,7 +95,7 @@ namespace KnobFlyout.Config
         }
 
         /// <summary>Karte unverändert: Das Design zeichnet sie genau wie gestaltet.</summary>
-        public bool IsDefault(string kind, IReadOnlyList<string> parts) => Align == null && OrderFor(kind, parts).SequenceEqual(parts) && parts.All(p => Shows(kind, p));
+        public bool IsDefault(string kind, IReadOnlyList<string> parts) => Align == null && !HasSizes(kind) && OrderFor(kind, parts).SequenceEqual(parts) && parts.All(p => Shows(kind, p));
 
         public OsdCardLayout Clone() => JsonSerializer.Deserialize<OsdCardLayout>(JsonSerializer.Serialize(this)) ?? new OsdCardLayout();
 

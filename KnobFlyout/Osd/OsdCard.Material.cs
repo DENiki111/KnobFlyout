@@ -164,12 +164,12 @@ namespace KnobFlyout.Osd
         private void BuildLockKeyMaterial(string name, bool on)
         {
             var pal = _pal!;
-            string label = LockKeyName(_cfg, name);
+            string label = InfoName(name);
             var row = M3Row(GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
-            var icon = on ? M3IconBox(LockGlyph, pal.Container ?? pal.Track, pal.OnContainer ?? pal.Fg)
-                          : M3IconBox(UnlockGlyph, pal.Tile ?? pal.Off, pal.Sub);
+            var icon = on ? M3IconBox(InfoGlyph(true), pal.Container ?? pal.Track, pal.OnContainer ?? pal.Fg)
+                          : M3IconBox(InfoGlyph(false), pal.Tile ?? pal.Off, pal.Sub);
             Cell(row, icon, 0);
-            var title = M3Title(label, on ? Loc.T("An", "On") : Loc.T("Aus", "Off"));
+            var title = M3Title(label, InfoSub(on));
             Cell(row, title, 1);
             var state = M3Switch(on);
             Cell(row, state, 2);

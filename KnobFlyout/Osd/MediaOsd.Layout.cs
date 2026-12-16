@@ -284,13 +284,13 @@ namespace KnobFlyout.Osd
             bool artistVisible = showArtist || (island && showApp);
             _artist.Visibility = artistVisible ? Visibility.Visible : Visibility.Collapsed;
             if (!showTitle) _artist.Margin = new Thickness(0);
-            if (layout.TitleSize > 0) _title.FontSize = Math.Clamp(layout.TitleSize, 11, 22);
+            if (layout.TitleSize > 0) _title.FontSize = Math.Clamp(layout.TitleSize, MediaLayout.TitleMin, MediaLayout.TitleMax);
             bool appInText = info.AppMerged && showApp && !ownAppRow;
             bool hasText = showTitle || artistVisible || appInText || IsHardware; // Display: Zeile mit App und Zeit bleibt
 
             // ── Cover ──
             string cover = layout.Cover ?? info.Cover;
-            int coverSize = layout.CoverSize > 0 ? Math.Clamp(layout.CoverSize, 32, 140) : info.CoverSize;
+            int coverSize = layout.CoverSize > 0 ? Math.Clamp(layout.CoverSize, MediaLayout.CoverMin, MediaLayout.CoverMax) : info.CoverSize;
             if (coverSize != info.CoverSize) SetCoverSize(coverSize);
             if (cover == "none")
             {
@@ -307,14 +307,7 @@ namespace KnobFlyout.Osd
             _prevBtn.Visibility = showPrev ? Visibility.Visible : Visibility.Collapsed;
             _playBtn.Visibility = showPlay ? Visibility.Visible : Visibility.Collapsed;
             _nextBtn.Visibility = showNext ? Visibility.Visible : Visibility.Collapsed;
-            if (_spec != null && layout.ButtonSize > 0 && layout.ButtonSize != 100 && _buttonsPanel != null)
-            {
-                double scale = Math.Clamp(layout.ButtonSize, 70, 140) / 100.0;
-                _buttonsPanel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                double available = W - root.Margin.Left - root.Margin.Right - (showMore && morePos == "controls" ? 44 : 0);
-                if (_buttonsPanel.DesiredSize.Width > 0) scale = Math.Min(scale, available / _buttonsPanel.DesiredSize.Width);
-                _buttonsPanel.LayoutTransform = new ScaleTransform(scale, scale);
-            }
+            // Größe der Knöpfe: FitButtons (nach dem Aufbau, begrenzt auf den freien Platz)
             if (info.Alignment && layout.ButtonsAlign != null)
             {
                 center.HorizontalAlignment = layout.ButtonsAlign switch
@@ -376,6 +369,91 @@ namespace KnobFlyout.Osd
                 wrap.Children.Add(_moreHost);
                 stack.Children.Insert(index, wrap);
             }
+        }
+
+        /// <summary>
+        /// Größen einzelner Teile aus „Design anpassen“ (MediaLayout.Sizes), bei jedem Design inklusive „Eigenes“: Text über die
+        /// Schriftgröße, alles andere gleichmäßig skaliert (Griffe und Symbole bleiben rund). Zeitleiste: Dicke und Länge.
+        /// </summary>
+        private double _thumbStretch = 1; // Griff der Zeitleiste: Breite × das, damit er in der höheren Leiste rund bleibt
+
+        private void ApplySizes(MediaLayout layout, StackPanel appRow)
+        {
+            if (layout.Sizes == null) return;
+            double S(string key) => layout.SizeOf(key) / 100.0;
+            static void Scale(FrameworkElement? element, double s)
+            {
+                if (element != null && s != 1) element.LayoutTransform = new ScaleTransform(s, s);
+            }
+
+            // App: Zeile mit Logo und Name; Dynamic Island: Abzeichen am Cover; Hardware-Regler: Zeile im Display
+            double app = S(MediaLayout.App);
+            if (IsHardware) _appName.FontSize *= app;
+            else
+            {
+                Scale(appRow, app);
+                Scale(_islandBadge, app);
+            }
+            _artist.FontSize *= S(MediaLayout.Artist); // Dynamic Island: steht mit der App in einer Zeile
+            double times = S(MediaLayout.Times);
+            _elapsed.FontSize *= times;
+            _total.FontSize *= times;
+
+            // Zeitleiste: Dicke = nur höher (Segmente, Wellen und Länge bleiben), der Griff wird zum Ausgleich breiter und bleibt rund;
+            // Länge = Anteil der Breite, mittig
+            double thick = S(MediaLayout.Progress);
+            if (thick != 1)
+            {
+                _seekHost.LayoutTransform = new ScaleTransform(1, thick);
+                _seekThumb.LayoutTransform = new ScaleTransform(thick, 1);
+                _thumbStretch = thick;
+            }
+            int length = layout.SizeOf(MediaLayout.ProgressLength);
+            if (length < 100) _seekHost.MaxWidth = (W - _content.Margin.Left - _content.Margin.Right) * length / 100.0;
+
+            double sources = S(MediaLayout.Sources);
+            foreach (var host in new FrameworkElement?[] { _sourcesRow, _segHost, _m3Chips, _hudTabs, _hwInputs }) Scale(host, sources);
+            Scale(_moreHost ?? _moreBtn, S(MediaLayout.More));
+        }
+
+        /// <summary>
+        /// Knopfreihe so groß wie gewünscht (Design-System: ButtonSize; ältere Designs sind über _buttonScale schon groß), aber nie
+        /// breiter als der freie Platz: bei jeder Größenänderung der Reihe (Beschriftung ±n s, ±10 ein/aus) neu begrenzt. „…“ und
+        /// andere Teile in derselben Zeile behalten ihren Platz; liegt eins in derselben Zelle (ModernFlyouts: „…“ links), bleibt
+        /// die Reihe mittig frei davon.
+        /// </summary>
+        private void FitButtons(FrameworkElement panel, double want)
+        {
+            double Room()
+            {
+                if (panel.Parent is not Panel parent || parent.ActualWidth <= 0) return W - _content.Margin.Left - _content.Margin.Right;
+                double room = parent.ActualWidth, sameCell = 0;
+                foreach (UIElement child in parent.Children)
+                {
+                    if (ReferenceEquals(child, panel) || child.Visibility != Visibility.Visible) continue;
+                    double width = child.DesiredSize.Width; // samt Abstand und Skalierung
+                    if (parent is Grid)
+                    {
+                        if (Grid.GetRow(child) != Grid.GetRow(panel)) continue; // andere Zeile
+                        if (Grid.GetColumn(child) == Grid.GetColumn(panel)) sameCell = Math.Max(sameCell, width);
+                        else room -= width;
+                    }
+                    else if (parent is StackPanel { Orientation: Orientation.Horizontal }) room -= width;
+                }
+                return room - 2 * sameCell;
+            }
+            void Fit()
+            {
+                double natural = panel.ActualWidth; // ohne Skalierung
+                if (natural <= 0) return;
+                double s = Math.Max(0.3, Math.Min(want, Room() / natural));
+                double now = panel.LayoutTransform is ScaleTransform t ? t.ScaleX : 1;
+                if (Math.Abs(now - s) < 0.005) return;
+                panel.LayoutTransform = Math.Abs(s - 1) < 0.005 ? Transform.Identity : new ScaleTransform(s, s);
+            }
+            if (want != 1) panel.LayoutTransform = new ScaleTransform(want, want);
+            panel.SizeChanged += (_, e) => { if (e.WidthChanged) Fit(); };
+            if (panel.Parent is FrameworkElement parentElement) parentElement.SizeChanged += (_, e) => { if (e.WidthChanged) Fit(); };
         }
 
         private static void Detach(FrameworkElement element)

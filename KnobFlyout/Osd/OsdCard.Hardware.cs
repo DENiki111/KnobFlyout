@@ -89,14 +89,14 @@ namespace KnobFlyout.Osd
         {
             var pal = _pal!;
             var hw = Hw;
-            string label = LockKeyName(_cfg, name);
+            string label = InfoName(name);
             string code = name switch { "CapsLock" => "Caps Lock", "NumLock" => "Num Lock", _ => "Scroll Lock" };
             var led = HardwareParts.Led(14, on ? pal.On : null, hw);
             Place(led, 17, (_h - 2 - 14) / 2);
             const double lcdW = 64, lcdH = 36;
             double lcdX = _w - 2 - HwPad - lcdW;
             var title = PrintText(HudParts.Caps(label), 13, _fg);
-            var labels = Labels(title, HudParts.Caps(Loc.T(code, "Lock key")), lcdX - 12 - 45);
+            var labels = Labels(title, HudParts.Caps(_infoName != null ? InfoSub(on) : Loc.T(code, "Lock key")), lcdX - 12 - 45);
             Place(labels, 45, 0);
             var state = LcdText(on ? Loc.T("AN", "ON") : Loc.T("AUS", "OFF"), 16, hw);
             state.HorizontalAlignment = HorizontalAlignment.Center;

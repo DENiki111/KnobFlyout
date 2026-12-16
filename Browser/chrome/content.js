@@ -11,6 +11,13 @@
   let lastError = 0;
   let unknownSent = false;
 
+  // Zustand ohne Position: die ändert sich beim Spielen ständig, gemeldet wird nur bei echten Änderungen (und nach Sprüngen)
+  function keyOf(s) {
+    if (!s) return "null";
+    const { pos, ...rest } = s;
+    return JSON.stringify(rest);
+  }
+
   function toPage(msg) {
     document.dispatchEvent(new CustomEvent(FROM_EXT, { detail: JSON.stringify(msg) }));
   }
@@ -31,7 +38,7 @@
     if (youtube) { toPage(m); return; }
     let s = null;
     try { s = KnobSites.command(m); } catch (e) { s = null; report(e); }
-    if (s) last = JSON.stringify(s);
+    if (s) last = keyOf(s);
     post({ type: "res", rid: m.rid, state: s });
   }
 
@@ -57,10 +64,22 @@
     if (!port) { connect(); return; } // connect() meldet den Zustand selbst
     let s = null;
     try { s = KnobSites.state(); } catch (e) { report(e); return; }
-    const key = JSON.stringify(s);
+    const key = keyOf(s);
     if (key === last) return;
     last = key;
     post({ type: "state", state: s });
+  }
+
+  // Mehrere Ereignisse kurz hintereinander (play, playing, volumechange …) → eine Abfrage; force = auch ohne Änderung melden
+  let pending = 0, force = false;
+  function schedule(forceSend) {
+    if (forceSend) force = true;
+    if (pending) return;
+    pending = setTimeout(() => {
+      pending = 0;
+      if (force) { force = false; last = ""; }
+      push();
+    }, 50);
   }
 
   if (youtube) {
@@ -69,8 +88,9 @@
     });
     connect();
   } else {
-    for (const ev of ["play", "playing", "pause", "ended", "emptied", "volumechange", "loadedmetadata"])
-      document.addEventListener(ev, () => setTimeout(push, 50), true);
+    for (const ev of ["play", "playing", "pause", "ended", "emptied", "volumechange", "loadedmetadata", "durationchange", "ratechange"])
+      document.addEventListener(ev, () => schedule(false), true);
+    document.addEventListener("seeked", () => schedule(true), true);
     setInterval(() => { if (port) push(); }, 2000); // Titelwechsel und alles ohne Ereignis
     push();
   }

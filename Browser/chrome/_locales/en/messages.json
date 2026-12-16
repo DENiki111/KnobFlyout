@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "KnobFlyout Browser-Bridge",
+    "description": "Name der Erweiterung"
+  },
+  "extDescription": {
+    "message": "Lets the KnobFlyout volume knob control the video player itself (YouTube, Twitch, Netflix …) instead of the whole browser.",
+    "description": "Kurzbeschreibung (Store, höchstens 132 Zeichen)"
+  }
+}

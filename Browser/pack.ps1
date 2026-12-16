@@ -23,3 +23,38 @@ foreach ($browser in 'firefox', 'chrome', 'Opera') {
     finally { $archive.Dispose() }
     Write-Host "$browser $version -> $zip"
 }
+
+# Paket fuer den Chrome Web Store (auch Opera installiert daraus): wie chrome, aber ohne hosters.js
+# (zusaetzliche Video-Hoster und Anime-Seiten gibt es nur in den Paketen auf GitHub)
+$src = Join-Path $root 'chrome'
+$manifest = Get-Content (Join-Path $src 'manifest.json') -Raw -Encoding UTF8
+$version = ($manifest | ConvertFrom-Json).version
+$storeManifest = [regex]::Replace($manifest, '(?m)^[ \t]*"hosters\.js",\r?\n', '')
+if ($storeManifest -match 'hosters') { throw 'Store-Paket: hosters.js steht noch im Manifest' }
+$banned = '(?i)\bvoe\b|doodstream|streamtape|vidoza|filemoon|megacloud|hianime|9anime'
+$zip = Join-Path $dist "knobflyout-yt-bridge-chrome-store-$version.zip"
+if (Test-Path $zip) { Remove-Item $zip }
+$archive = [System.IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    Get-ChildItem $src -Recurse -File | Where-Object { $_.Name -ne 'hosters.js' } | ForEach-Object {
+        $name = $_.FullName.Substring($src.Length + 1).Replace('\', '/')
+        if ($name -eq 'manifest.json') {
+            $entry = $archive.CreateEntry($name, 'Optimal')
+            $writer = New-Object System.IO.StreamWriter($entry.Open(), (New-Object System.Text.UTF8Encoding($false)))
+            try { $writer.Write($storeManifest) } finally { $writer.Dispose() }
+            return
+        }
+        if ($_.Extension -in '.js', '.json' -and (Get-Content $_.FullName -Raw -Encoding UTF8) -match $banned) {
+            throw "Store-Paket: $name nennt eine Seite, die nur in hosters.js gehoert"
+        }
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name, 'Optimal')
+    }
+}
+catch {
+    # abgebrochen: kein halbes Store-Paket liegen lassen
+    $archive.Dispose()
+    Remove-Item $zip -ErrorAction SilentlyContinue
+    throw
+}
+finally { $archive.Dispose() }
+Write-Host "chrome-store $version -> $zip"

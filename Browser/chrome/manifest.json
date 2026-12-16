@@ -1,8 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "KnobFlyout Browser-Bridge",
-  "version": "1.2.0",
-  "description": "Lets KnobFlyout change the volume of the video player itself (YouTube, Twitch, TikTok, Instagram, Netflix, Prime Video, Disney+, Crunchyroll, Joyn, VOE, Jellyfin) instead of the whole browser.",
+  "name": "__MSG_extName__",
+  "version": "1.3.7",
+  "description": "__MSG_extDescription__",
+  "default_locale": "en",
+  "homepage_url": "https://github.com/DENiki111/KnobFlyout",
+  "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -31,6 +34,7 @@
         "<all_urls>"
       ],
       "js": [
+        "hosters.js",
         "sites.js",
         "content.js"
       ],

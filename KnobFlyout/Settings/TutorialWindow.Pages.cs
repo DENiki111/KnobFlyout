@@ -416,6 +416,7 @@ namespace KnobFlyout.Settings
             Grid.SetColumn(bar, 2);
             row.Children.Add(bar);
             var value = new TextBlock { Text = pct + " %", FontSize = 12, Foreground = fg, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            System.Windows.Documents.Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular); // Wert ändert sich beim Drehen
             Grid.SetColumn(value, 3);
             row.Children.Add(value);
             host.Children.Add(row);
@@ -424,6 +425,14 @@ namespace KnobFlyout.Settings
 
         private void BodyWelcome(StackPanel body)
         {
+            // Schritt für Schritt oder als Video (eine Minute Animation, endet bei „Alles bereit“)
+            var how = Segments(new[] { ("steps", T("Interaktiv", "Interactive")), ("video", "Video") }, "steps", key =>
+            {
+                if (key == "video") Dispatcher.BeginInvoke(new Action(StartVideo)); // nicht mitten im Klick umbauen
+            });
+            body.Children.Add(SettingCard("", T("Tutorial", "Introduction"), null, how)); // Video
+            body.Children.Add(new Border { Height = 8 });
+
             if (Cfg().LiteMode)
                 body.Children.Add(Feature("\uE767", T("Windows-Lautstärke", "Windows volume"), T("Der Knopf regelt Windows, mit OSD oder ohne", "The knob controls Windows, with or without OSD")));
             else
@@ -515,7 +524,7 @@ namespace KnobFlyout.Settings
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.Children.Add(new Border
                 {
-                    Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Background = UiColor.Brush(p.Color),
+                    Width = 40, Height = 40, CornerRadius = new CornerRadius(3), Background = UiColor.Brush(p.Color), // innen = außen (12) − Abstand (9)
                     HorizontalAlignment = HorizontalAlignment.Left, Child = p.CreateLogo(20, Brushes.White),
                 });
                 var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -712,7 +721,7 @@ namespace KnobFlyout.Settings
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.Children.Add(new Border
                 {
-                    Width = 26, Height = 26, CornerRadius = new CornerRadius(7), Background = UiColor.Brush(def.Color), Child = def.CreateLogo(13, Brushes.White),
+                    Width = 26, Height = 26, CornerRadius = new CornerRadius(2), Background = UiColor.Brush(def.Color), Child = def.CreateLogo(13, Brushes.White), // innen = außen (8) − Abstand (7), mind. 2
                     VerticalAlignment = VerticalAlignment.Center,
                 });
                 var label = new TextBlock { Text = def.Name, FontSize = 12, Foreground = Fg, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 2, 0) };
@@ -789,7 +798,7 @@ namespace KnobFlyout.Settings
 
             form.Children.Add(new TextBlock { Text = T("Name", "Name"), FontSize = 12, Foreground = SubFg, Margin = new Thickness(0, 0, 0, 4) });
             var name = TextField(_draftName);
-            name.Margin = new Thickness(0, 0, 0, 6);
+            name.Margin = new Thickness(0, 0, 0, 4); // Felder sind seit dem Windows-11-Stil 32 hoch: Abstände knapper, damit die Seite nicht scrollt
             name.MaxLength = 24;
             name.TextChanged += (_, _) =>
             {
@@ -802,7 +811,7 @@ namespace KnobFlyout.Settings
             name.LostFocus += (_, _) => { if (editing) ConfigChanged?.Invoke(); };
             form.Children.Add(name);
 
-            form.Children.Add(new TextBlock { Text = "Logo", FontSize = 12, Foreground = SubFg, Margin = new Thickness(0, 0, 0, 4) });
+            form.Children.Add(new TextBlock { Text = "Logo", FontSize = 12, Foreground = SubFg, Margin = new Thickness(0, 0, 0, 3) });
             var logos = new UniformGrid { Columns = 11, Margin = new Thickness(-2, 0, -2, 4) };
             var logoTiles = new List<(Border Tile, string Glyph, TextBlock Text)>();
             void MarkLogos()
@@ -878,7 +887,7 @@ namespace KnobFlyout.Settings
             // Was der Knopf bei diesem Profil regelt: Apps oder die Windows-Lautstärke
             var routes = SettingsWindow.ProfileRoutes();
             var route = Combo(330, Math.Max(0, Array.FindIndex(routes, r => r.Key == _draftSystem)), routes.Select(r => r.Label).ToArray());
-            route.Margin = new Thickness(0, 4, 0, 0);
+            route.Margin = new Thickness(0, 3, 0, 0);
             route.HorizontalAlignment = HorizontalAlignment.Left;
             route.SelectionChanged += (_, _) =>
             {
@@ -923,7 +932,7 @@ namespace KnobFlyout.Settings
             body.Children.Add(new Border
             {
                 Background = CardBg, BorderBrush = CardBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(14, 12, 14, 14), Margin = new Thickness(0, 0, 0, 6), Child = form,
+                Padding = new Thickness(14, 10, 14, 12), Margin = new Thickness(0, 0, 0, 6), Child = form,
             });
 
             if (_draftDone.Length > 0)
@@ -1034,7 +1043,7 @@ namespace KnobFlyout.Settings
             panel.Children.Add(new TextBlock
             {
                 Text = _popupTried ? T("✓ Erledigt", "✓ Done") : T("↑ Hier auf ein Logo klicken", "↑ Click a logo here"),
-                FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(color),
+                FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Readable(color, ((SolidColorBrush)ContentBg).Color)),
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0),
             });
             return OnStage(panel, T("Echt, wenn gerade eine App ohne Profil spielt, sonst ein Beispiel.",
@@ -1841,7 +1850,7 @@ namespace KnobFlyout.Settings
             Update(c =>
             {
                 c.SnapPositions.Add(point);
-                c.SnapEnabled = true; // ohne das wirkt weder das Einrasten noch das Halten der Taste
+                c.SnapEnabled = true; // ohne das rastet beim Ziehen nichts ein (Halten der Taste wirkt auch ohne)
             });
             RefreshPage();
             TestSnapPoint(point);
@@ -1861,7 +1870,7 @@ namespace KnobFlyout.Settings
             body.Children.Add(Feature("\uE7C2", T("Ziehen und einrasten", "Drag and snap"), T("Nahe an einem Platz rastet es ein", "It snaps in near a place")));
             body.Children.Add(Feature("\uE765", T("Per Hotkey springen", "Jump with a key"), T($"{hotkey} halten: nächster Platz", $"Hold {hotkey}: next place")));
 
-            body.Children.Add(SettingCard("\uE7C2", T("Mit der Maus verschieben", "Drag with the mouse"), T("Nötig für Snap-Punkte", "Needed for snap points"),
+            body.Children.Add(SettingCard("\uE7C2", T("Mit der Maus verschieben", "Drag with the mouse"), T("Nötig zum Ziehen und Einrasten", "Needed for dragging and snapping"),
                 Toggle(cfg.SnapEnabled, v => { Update(c => c.SnapEnabled = v); })));
 
             // Neuer Platz: aktuelle Lage oder per Kachel
@@ -1984,7 +1993,7 @@ namespace KnobFlyout.Settings
             row.Children.Add(new TextBlock { Text = glyph, FontFamily = IconFont, FontSize = 20, Foreground = fg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) });
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = fg });
-            words.Children.Add(new TextBlock { Text = text, FontSize = 12, Foreground = primary ? Brushes.White : SubFg, Opacity = primary ? 0.9 : 1, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+            words.Children.Add(new TextBlock { Text = text, FontSize = 12, Foreground = primary ? Brushes.White : SubFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
             var arrow = new TextBlock { Text = "\uE76C", FontFamily = IconFont, FontSize = 12, Foreground = fg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 4, 0) };

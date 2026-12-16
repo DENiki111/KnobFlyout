@@ -259,6 +259,7 @@ namespace KnobFlyout.Osd
             if (sources.Count < MinSources) return;
 
             string? activeAppId = ActiveSourceId;
+            var fit = new List<(FrameworkElement Item, TextBlock Label)>();
             foreach (var src in sources)
             {
                 bool active = src.AppId == activeAppId;
@@ -272,11 +273,13 @@ namespace KnobFlyout.Osd
                     Width = 7, Height = 7, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
                     Fill = active ? _accent : Hex(_hw.LedOff), Effect = active ? HudParts.Glow(_accent.Color, 0.9, 6) : null,
                 });
-                item.Children.Add(new TextBlock
+                var name = new TextBlock
                 {
                     Text = HudParts.Caps(src.Label), FontFamily = _spec!.Font, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = fg,
                     VerticalAlignment = VerticalAlignment.Center,
-                });
+                };
+                item.Children.Add(name);
+                fit.Add((item, name));
                 if (src.IsPlaying && _showSourcePause)
                 {
                     var pauseDot = new TextBlock
@@ -287,7 +290,7 @@ namespace KnobFlyout.Osd
                     pauseDot.MouseLeftButtonDown += (_, e) => e.Handled = true;
                     pauseDot.MouseLeftButtonUp += (_, e) =>
                     {
-                        _media.PauseSource(src.Session);
+                        _media.PauseSource(src);
                         e.Handled = true;
                         ResetHideTimer();
                     };
@@ -296,12 +299,13 @@ namespace KnobFlyout.Osd
                 item.MouseLeftButtonDown += (_, e) => e.Handled = true;
                 item.MouseLeftButtonUp += (_, e) =>
                 {
-                    if (!active) _media.SwitchTo(src.Session);
+                    if (!active) _media.Pick(src);
                     e.Handled = true;
                     ResetHideTimer();
                 };
                 _hwInputs.Children.Add(item);
             }
+            FitSourceLabels(fit, reserve: 2);
         }
     }
 }

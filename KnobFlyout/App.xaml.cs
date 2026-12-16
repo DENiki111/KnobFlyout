@@ -26,6 +26,8 @@ namespace KnobFlyout
         private LowLevelKeyboardHook? _hook;
         private TrayIconManager? _tray;
         private OsdManager? _osd;
+        private AutoProfileWatcher? _autoProfile;
+        private TargetAppTracker? _targetApp;
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -72,6 +74,8 @@ namespace KnobFlyout
             {
                 if (_mediaOsd != null && _mediaOsd.IsVisible && !_mediaOsd.KeepVisible && IsCombinedLayout()) _mediaOsd.HideNow();
             };
+            _osd.TargetCycleRequested += dir => CycleTargetApp(dir);
+            _osd.TargetPickRequested += app => PickTargetApp(app);
             _osd.MediaAnchorChanged += () =>
             {
                 if (_mediaOsd != null && _mediaOsd.IsVisible) _mediaOsd.ApplyPosition(ConfigManager.Load(), _osd);
@@ -79,6 +83,7 @@ namespace KnobFlyout
 
             _tray = new TrayIconManager();
             _tray.SettingsRequested += OpenSettings;
+            _tray.ConfigChanged += () => Dispatcher.BeginInvoke(new Action(OnSettingsConfigApplied)); // Schalter im Tray-Menü
             _tray.ExitRequested += () =>
             {
                 IsExiting = true;
@@ -95,24 +100,35 @@ namespace KnobFlyout
             _hook.ProfileAssignRequested += key => Dispatcher.BeginInvoke(new Action(() => _newAppOsd?.AssignTo(key)));
             _hook.LockKeyToggled += (name, on) => Dispatcher.BeginInvoke(new Action(() => { _osd?.ShowLockKey(name, on); _tutorial?.OnLockKey(name, on); }));
             _hook.SnapCycleRequested += (_, _) => Dispatcher.BeginInvoke(new Action(() => { CycleSnapPosition(); _tutorial?.OnSnapCycle(); }));
-            _hook.MediaSourceSwitchRequested += (_, _) => Dispatcher.BeginInvoke(new Action(() => { _media.CycleSource(); _tutorial?.OnMediaGesture("source"); }));
+            _hook.MediaSourceSwitchRequested += (_, _) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _media.CycleSource(ConfigManager.Load().MediaSwitchMode == "select"); // nur wählen: Play/Pause-Taste steuert danach die gewählte
+                _tutorial?.OnMediaGesture("source");
+            }));
             _hook.MediaNextRequested += (_, _) => Dispatcher.BeginInvoke(new Action(() => { _media.Next(); _tutorial?.OnMediaGesture("next"); }));
             _hook.SkipKeysAllowed = () => _media.SkipKeysActive;
+            _hook.SkipKeysPassThrough = () => _skipExcludeMode != "track" && _media.SkipExcludedNow; // Apps ohne Skip: Taste durchlassen
             _hook.MediaSkipRequested += dir => Dispatcher.BeginInvoke(new Action(() =>
             {
-                _media.SkipBy(TimeSpan.FromSeconds(ConfigManager.Load().SkipSeconds() * dir));
+                OnSkipPressed(dir);
                 _tutorial?.OnSkipKey(dir);
             }));
+            _hook.MediaSkipReleased += dir => Dispatcher.BeginInvoke(new Action(() => OnSkipReleased(dir)));
+            _hook.CustomHotkeyFired += (action, feedback) => Dispatcher.BeginInvoke(new Action(() => RunHotkeyAction(action, feedback)));
+            _skipHoldTimer.Tick += OnSkipHoldTick;
             UpdateVolumeRouting(ConfigManager.Load());
             Osd.NativeFlyout.Apply(ConfigManager.Load().HideWindowsFlyout);
             _hook.Install();
 
             StartNewAppDetection();
+            _autoProfile = new AutoProfileWatcher(_audio, _media, AutoSwitchProfile);
+            SetupMouseMode();
+            SetupTargetApp();
             _ = InitializeMediaAsync();
             ScheduleTrim(TimeSpan.FromSeconds(20)); // Speicher vom Start zurückgeben
 
             // Auflösung/Monitore: beim Start mit dem gespeicherten Aufbau vergleichen, danach live verfolgen.
-            OnDisplayChanged();
+            OnDisplayChanged(startup: true);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
             Autostart.EnsureArgument();
@@ -153,46 +169,34 @@ namespace KnobFlyout
         private static extern bool AllowSetForegroundWindow(int processId);
 
         private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
-            Dispatcher.BeginInvoke(new Action(OnDisplayChanged));
+            Dispatcher.BeginInvoke(new Action(() => OnDisplayChanged(startup: false)));
 
         /// <summary>
         /// Bildschirmaufbau hat sich geändert (oder erster Start): eigene Positionen (OSD, Media-Flyout,
         /// Snap-Punkte) vom alten auf den neuen Aufbau umrechnen, sodass sie wieder an derselben Stelle
         /// sitzen; Ecken-Voreinstellungen passen sich ohnehin selbst an. Danach Sichtbares neu ausrichten.
         /// </summary>
-        private void OnDisplayChanged()
+        private void OnDisplayChanged(bool startup)
         {
             try
             {
-                var cfg = ConfigManager.Load();
                 var current = Placement.Monitors();
                 var currentRefs = Placement.ToRefs(current);
-                if (cfg.ScreenLayout.Count > 0 && Placement.SameLayout(cfg.ScreenLayout, currentRefs)) return;
+                var check = ConfigManager.Load();
+                bool tiles = check.SnapPositions.Any(SnapPoints.HasTile);
+                if (check.ScreenLayout.Count > 0 && Placement.SameLayout(check.ScreenLayout, currentRefs)
+                    && check.SnapPositions.All(s => s.Id.Length > 0) && !(startup && tiles)) return;
 
-                if (cfg.ScreenLayout.Count > 0)
+                // Gespeicherte Positionen mit Kachel: Pixel frisch aus Kachel + Bildschirm (auch beim Start, falls ältere
+                // Umrechnungen sie verschoben haben); Höhe des Flyouts vorher messen, nicht unter der Config-Sperre
+                double mediaHeight = tiles ? SnapPoints.MediaHeight(check) : 0;
+                var cfg = ConfigManager.Update(c =>
                 {
-                    var old = Placement.FromRefs(cfg.ScreenLayout);
-                    (int?, int?) Map(int? x, int? y)
-                    {
-                        if (x == null || y == null) return (x, y);
-                        var p = Placement.Remap(new Point(x.Value, y.Value), old, current);
-                        return ((int)Math.Round(p.X), (int)Math.Round(p.Y));
-                    }
-                    (cfg.OsdX, cfg.OsdY) = Map(cfg.OsdX, cfg.OsdY);
-                    (cfg.MediaOsdX, cfg.MediaOsdY) = Map(cfg.MediaOsdX, cfg.MediaOsdY);
-                    (cfg.MediaKeepX, cfg.MediaKeepY) = Map(cfg.MediaKeepX, cfg.MediaKeepY);
-                    foreach (var sp in cfg.SnapPositions)
-                    {
-                        var (x, y) = Map(sp.X, sp.Y);
-                        sp.X = x ?? sp.X;
-                        sp.Y = y ?? sp.Y;
-                        (sp.MediaX, sp.MediaY) = Map(sp.MediaX, sp.MediaY);
-                    }
-                    Logger.Info("Bildschirmaufbau geändert – Positionen umgerechnet");
-                }
-
-                cfg.ScreenLayout = currentRefs;
-                ConfigManager.Save(cfg);
+                    c.EnsureSnapIds();
+                    if (c.ScreenLayout.Count > 0 && !Placement.SameLayout(c.ScreenLayout, currentRefs)) PositionMemory.Remap(c, current, currentRefs);
+                    c.ScreenLayout = currentRefs;
+                    if (tiles) SnapPoints.Refresh(c, mediaHeight);
+                });
 
                 _osd?.Reposition();
                 if (_mediaOsd != null && _mediaOsd.IsVisible) _mediaOsd.ApplyPosition(cfg, _osd!);
@@ -249,6 +253,7 @@ namespace KnobFlyout
             {
                 Logger.Error($"Media init: {ex.Message}");
             }
+            _autoProfile?.Apply(ConfigManager.Load()); // erst jetzt: was beim Start schon spielt, löst keinen Wechsel aus
         }
 
         private int _mediaRequest;
@@ -389,9 +394,11 @@ namespace KnobFlyout
             m.SettingsRequested += OpenSettings;
             m.ConfigChanged += () =>
             {
+                var cfg = ConfigManager.Load();
                 _hook?.ReloadConfig();
-                _youtube.Apply(ConfigManager.Load()); // „…“-Menü: Browser-Erweiterung an oder aus
-                RefreshKeep(); // „…“-Menü: Daueranzeige an oder aus
+                _youtube.Apply(cfg); // „…“-Menü: Browser-Erweiterung an oder aus
+                UpdateMediaKeys(cfg); // „…“-Menü: Browser-Videos einzeln, Quelle wechseln, Höchstens
+                RefreshKeep(); // „…“-Menü: Daueranzeige an oder aus; Flyout zeigt den neuen Stand (Quellen, Anzeigedauer)
             };
             m.MenuActionRequested += OnMediaMenuAction;
             m.DismissRequested += () => { if (!m.KeepOwnPosition && IsCombinedLayout()) _osd?.HideNow(); };
@@ -442,9 +449,385 @@ namespace KnobFlyout
             }
         }
 
+        /// <summary>Eigener Hotkey (custom_hotkeys) hat ausgelöst: Aktion aus Input.HotkeyActions, danach die Rückmeldung (feedback, null = keine).</summary>
+        private async void RunHotkeyAction(string action, Config.HotkeyFeedback? feedback)
+        {
+            try
+            {
+                var cfg = ConfigManager.Load();
+                bool? state = null;  // An/Aus für die OSD-Karte der Rückmeldung (null = ohne)
+                string? detail = null;
+                switch (action)
+                {
+                    case "flyout_toggle":
+                        if (_mediaOsd?.IsVisible == true)
+                        {
+                            bool ownPlace = _mediaOsd.KeepOwnPosition;
+                            _mediaOsd.HideNow();
+                            if (!ownPlace && IsCombinedLayout()) _osd?.HideNow(); // wie Wegklicken: zusammen verschwinden beide
+                        }
+                        else await ShowMediaAsync();
+                        state = _mediaOsd?.IsVisible == true;
+                        break;
+                    case "flyout_show":
+                        await ShowMediaAsync();
+                        break;
+                    case "pin":
+                    {
+                        bool wasPinned = _mediaOsd?.IsVisible == true && _mediaOsd.Pinned;
+                        await ShowMediaAsync();
+                        if (_mediaOsd?.IsVisible == true) _mediaOsd.Pinned = !wasPinned;
+                        state = _mediaOsd?.Pinned == true;
+                        break;
+                    }
+                    case "keep":
+                    {
+                        // die App, die gerade spielt (sonst die gezeigte), in „Dauerhaft anzeigen“ aufnehmen bzw. herausnehmen
+                        var sources = _media.GetSources();
+                        var source = sources.FirstOrDefault(x => x.AppId == _media.CurrentAppId && x.IsPlaying)
+                            ?? sources.FirstOrDefault(x => x.IsPlaying) ?? sources.FirstOrDefault(x => x.AppId == _media.CurrentAppId);
+                        if (source == null) break;
+                        bool wasVisible = _mediaOsd?.IsVisible == true;
+                        bool kept = false;
+                        ConfigManager.Update(c =>
+                        {
+                            kept = Media.MediaController.IsListed(source, c.MediaKeepApps);
+                            if (kept) c.MediaKeepApps.RemoveAll(name => Media.MediaController.IsListed(source, new[] { name }));
+                            else c.MediaKeepApps.Add(source.Label);
+                        });
+                        Logger.Info($"Dauerhaft anzeigen per Hotkey: {source.Label} {(kept ? "aus" : "an")}");
+                        if (!ReferenceEquals(source.Session, null) && source.AppId != _media.CurrentAppId) _media.ShowSource(source.Session);
+                        RefreshKeep();
+                        if (!kept || wasVisible) await ShowMediaAsync(); // an: Flyout zeigt die App; aus: nur auffrischen, falls sichtbar (blendet danach aus)
+                        state = !kept;
+                        detail = source.Label;
+                        break;
+                    }
+                    case "play_pause":
+                        if (_media.HasSession) _media.TogglePlayPause(); else _media.TogglePlayPauseCurrent();
+                        break;
+                    case "next":
+                        _media.Next();
+                        break;
+                    case "prev":
+                        _media.Previous();
+                        break;
+                    case "skip_fwd":
+                    case "skip_back":
+                        _media.SkipBy(TimeSpan.FromSeconds(cfg.SkipSeconds() * (action == "skip_fwd" ? 1 : -1)), playingSource: true);
+                        detail = cfg.SkipSeconds().ToString();
+                        break;
+                    case "switch_source":
+                        _media.CycleSource(cfg.MediaSwitchMode == "select");
+                        break;
+                    case "shuffle":
+                    {
+                        var info = await _media.GetInfoAsync();
+                        if (info?.ShuffleEnabled == true)
+                        {
+                            _media.SetShuffle(!info.ShuffleActive);
+                            state = !info.ShuffleActive;
+                        }
+                        break;
+                    }
+                    case "repeat":
+                    {
+                        var info = await _media.GetInfoAsync();
+                        if (info?.RepeatEnabled == true)
+                        {
+                            int mode = (info.RepeatMode + 1) % 3;
+                            _media.SetRepeat(mode);
+                            detail = mode switch { 1 => Loc.T("Titel wiederholen", "Repeat track"), 2 => Loc.T("Liste wiederholen", "Repeat list"), _ => Loc.T("Wiederholen", "Repeat") };
+                            state = mode != 0;
+                        }
+                        break;
+                    }
+                    case "next_position":
+                    case "save_position":
+                    case "reset_position":
+                        OnMediaMenuAction(action);
+                        break;
+                    case "settings":
+                        OpenSettings();
+                        break;
+                }
+                Logger.Info($"Eigener Hotkey: {action}{(state is bool on ? on ? " → an" : " → aus" : "")}"); // ohne App-Namen/Titel
+                bool glowOnFlyout = feedback != null && ShowHotkeyFeedback(action, feedback, state, detail);
+                // „Dauerhaft anzeigen“ bzw. „Anheften“ ausgeschaltet: Flyout blendet aus – nach dem Leuchtrand, wenn er daran läuft
+                if (state == false && action is "keep" or "pin") _mediaOsd?.HideSoon(glowOnFlyout ? feedback!.DurationMs : 300);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Eigener Hotkey {action}: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Rückmeldung eines eigenen Hotkeys: Ton, Leuchtrand um das sichtbare Flyout und/oder um eine kurze OSD-Karte mit der Aktion.
+        /// Soll der Rand ans Flyout, das aber nicht (mehr) sichtbar ist (z. B. gerade ausgeblendet), läuft er an der OSD-Karte.
+        /// Zeigt die Aktion selbst eine OSD-Karte (nächste/gespeicherte Position), läuft der Rand an dieser.
+        /// Hat die Aktion etwas ausgeschaltet (state false), gilt die Einstellung für „Aus“: andersherum, eigene Farben, eigener Ton.
+        /// </summary>
+        /// <returns>true, wenn der Rand am Flyout läuft.</returns>
+        private bool ShowHotkeyFeedback(string action, Config.HotkeyFeedback fb, bool? state, string? detail)
+        {
+            bool off = state == false;
+            Audio.FeedbackSound.Play(fb.SoundFor(off));
+            if (fb.Where == "none" || Input.HotkeyActions.Find(action) is not { } item) return false;
+            bool atFlyout = fb.Where is "flyout" or "both", atOsd = fb.Where is "osd" or "both";
+            bool onFlyout = atFlyout && _mediaOsd?.IsVisible == true;
+            if (onFlyout) _mediaOsd!.PlayGlow(fb, off);
+            else if (atFlyout) atOsd = true;
+            if (!atOsd || _osd == null) return onFlyout;
+            System.Windows.Media.Color? cover = fb.Colors == "cover" ? _mediaOsd?.GlowSeed() : null;
+            if (action is "next_position" or "save_position")
+            {
+                // die Positions-Karte erscheint erst gleich (über den Dispatcher)
+                Dispatcher.BeginInvoke(new Action(() => _osd.TopCard?.PlayGlow(fb, cover, off)), System.Windows.Threading.DispatcherPriority.Background);
+                return onFlyout;
+            }
+            _osd.ShowAction(item.Glyph, Input.HotkeyActions.Short(action, detail), state, fb.DurationMs + 300)?.PlayGlow(fb, cover, off);
+            return onFlyout;
+        }
+
+        // „Quelle wechseln“ wählt nur (media_switch_mode "select") bzw. die Geste ist an – für den Play/Pause-Abgriff im Hook
+        private volatile bool _selectMode, _switchGesture;
+        // Play/Pause-Taste steuert immer die Quelle im Flyout (media_playpause_shown)
+        private volatile bool _playPauseShown;
+        // Quellen im Flyout: höchstens so viele, Browser-Videos einzeln (MediaController.SourceOptions)
+        private volatile int _sourcesMax = 4, _sourcesIdle;
+        private volatile bool _sourcesTabs = true, _sourcesIdleTabs;
+        private volatile IReadOnlyList<string> _sourcesFixed = Array.Empty<string>(); // feste Quellen (media_sources_fixed)
+        private volatile IReadOnlyList<string> _skipExcluded = Array.Empty<string>(); // Apps ohne Skip (media_skip_exclude)
+        private volatile string _skipExcludeMode = "pass"; // pass = Taste durchlassen, track = Titel wechseln
+
+        // Skip-Hotkey gehalten (media_skip_hold): weiter skippen bzw. vorspulen
+        private const int SkipRepeatDelayMs = 450, SkipRepeatMs = 300, SkipFfDelayMs = 350;
+        private readonly System.Windows.Threading.DispatcherTimer _skipHoldTimer = new();
+        private int _skipHoldDir;       // gehaltene Richtung (0 = keine)
+        private bool _skipTapPending;   // Vorspulen: kurz gedrückt = beim Loslassen einmal skippen
+        private bool _skipFfWaiting;    // Timer wartet aufs Vorspulen (sonst: wiederholen)
+        private bool _skipFfActive;
+        private bool _skipLiveCheck;    // „Skip vor“ gehalten: Livestream hinter Live → zu Live, auf Live → vorspulen (media_skip_live)
+        private bool _skipOnce;         // Modus „Einmal skippen“: Timer läuft nur für den Livestream
+        private int _skipPress;         // Zähler der Drücke: nach einem await gilt das Ergebnis nur für denselben Druck
+
+        private void DoSkip(int dir) => _media.SkipBy(TimeSpan.FromSeconds(ConfigManager.Load().SkipSeconds() * dir), playingSource: true);
+
+        /// <summary>
+        /// Skip-Hotkey gedrückt: einmal skippen; bei „Weiter skippen“ (bzw. zurück beim Vorspulen) nach kurzer Zeit wiederholen; bei
+        /// „Vorspulen“ (vor) erst beim Loslassen oder nach SkipFfDelayMs entscheiden. „Skip vor“ gehalten springt bei einem Livestream
+        /// hinter Live zu Live und spult auf Live vor (media_skip_live, in jedem Modus); sonst geht es weiter wie eingestellt.
+        /// </summary>
+        private void OnSkipPressed(int dir)
+        {
+            var cfg = ConfigManager.Load();
+            _skipHoldTimer.Stop();
+            if (_skipFfActive) { _skipFfActive = false; _media.StopFastForward(); }
+            if (_skipExcluded.Count > 0 && _media.RefreshSkipExcluded())
+            {
+                // App ohne Skip: „Titel wechseln“ = ein Titel weiter bzw. zurück, kein Halten; „Taste durchlassen“ erledigt der
+                // Hook (hier nur, wenn sich das Ziel gerade erst geändert hat: dieser Druck bewirkt nichts)
+                _skipHoldDir = 0;
+                _skipTapPending = false;
+                if (cfg.MediaSkipExcludeMode == "track")
+                {
+                    _media.SkipTrack(dir);
+                    Logger.Info($"Skip-Hotkey bei App ohne Skip: {(dir > 0 ? "nächster" : "voriger")} Titel");
+                }
+                return;
+            }
+            _skipHoldDir = dir;
+            _skipPress++;
+            _skipTapPending = false;
+            _skipLiveCheck = dir > 0 && cfg.MediaSkipLive;
+            _skipOnce = false;
+            if (cfg.MediaSkipHold == "ff" && dir > 0)
+            {
+                _skipTapPending = true;   // nur getippt: Skip beim Loslassen
+                _skipFfWaiting = true;
+                StartSkipTimer(SkipFfDelayMs);
+                return;
+            }
+            DoSkip(dir);
+            _skipFfWaiting = false;
+            if (cfg.MediaSkipHold is "repeat" or "ff") StartSkipTimer(SkipRepeatDelayMs);
+            else if (_skipLiveCheck)
+            {
+                _skipOnce = true;
+                StartSkipTimer(SkipRepeatDelayMs);
+            }
+        }
+
+        private void StartSkipTimer(int ms)
+        {
+            _skipHoldTimer.Interval = TimeSpan.FromMilliseconds(ms);
+            _skipHoldTimer.Start();
+        }
+
+        private async void OnSkipHoldTick(object? sender, EventArgs e)
+        {
+            // async void am Timer: ein Fehler (z. B. Session gerade weg) darf die App nicht beenden
+            try { await SkipHoldTickAsync(); }
+            catch (Exception ex) { Logger.Error($"Skip halten: {ex.Message}"); }
+        }
+
+        private async Task SkipHoldTickAsync()
+        {
+            int dir = _skipHoldDir, press = _skipPress;
+            if (dir == 0) { _skipHoldTimer.Stop(); return; }
+            if (_skipLiveCheck)
+            {
+                // Gehalten: Livestream hinter Live → zu Live springen, dann nichts weiter bis zum Loslassen; schon auf Live → vorspulen
+                // bis zum Loslassen (die Erweiterung geht auf normales Tempo, wenn der Puffer leer ist)
+                _skipLiveCheck = false;
+                _skipHoldTimer.Stop();
+                _skipTapPending = false;
+                bool wentLive = await _media.GoLiveAsync();
+                if (wentLive) Logger.Info("Skip gehalten: zu Live gesprungen");
+                if (press != _skipPress) return; // inzwischen neu gedrückt
+                if (wentLive) { _skipFfWaiting = false; return; }
+                if (_skipHoldDir != dir) return; // losgelassen
+                var lc = ConfigManager.Load();
+                bool liveFf = await _media.StartFastForwardAsync(lc.MediaSkipFfSpeed is 4 or 8 ? lc.MediaSkipFfSpeed : 2, liveOnly: true);
+                if (press != _skipPress || _skipHoldDir != dir) // inzwischen losgelassen bzw. neu gedrückt
+                {
+                    if (liveFf) _media.StopFastForward();
+                    return;
+                }
+                if (liveFf) { _skipFfWaiting = false; _skipFfActive = true; return; }
+                if (_skipOnce) return; // „Einmal skippen“
+                if (!_skipFfWaiting)
+                {
+                    DoSkip(dir); // weiter skippen
+                    StartSkipTimer(SkipRepeatMs);
+                    return;
+                }
+            }
+            if (!_skipFfWaiting)
+            {
+                _skipHoldTimer.Interval = TimeSpan.FromMilliseconds(SkipRepeatMs);
+                DoSkip(dir); // weiter skippen
+                return;
+            }
+            // gehalten: vorspulen; geht das nicht (andere App, Livestream …), weiter skippen
+            _skipHoldTimer.Stop();
+            _skipFfWaiting = false;
+            _skipTapPending = false;
+            var cfg = ConfigManager.Load();
+            double speed = cfg.MediaSkipFfSpeed is 4 or 8 ? cfg.MediaSkipFfSpeed : 2;
+            bool started = await _media.StartFastForwardAsync(speed);
+            if (_skipHoldDir != dir || press != _skipPress) // inzwischen losgelassen
+            {
+                if (started) _media.StopFastForward();
+                return;
+            }
+            if (started)
+            {
+                _skipFfActive = true;
+                return;
+            }
+            DoSkip(dir);
+            StartSkipTimer(SkipRepeatMs);
+        }
+
+        private void OnSkipReleased(int dir)
+        {
+            if (dir != _skipHoldDir) return;
+            _skipHoldTimer.Stop();
+            _skipHoldDir = 0;
+            if (_skipTapPending)
+            {
+                _skipTapPending = false;
+                DoSkip(dir);
+            }
+            if (_skipFfActive)
+            {
+                _skipFfActive = false;
+                _media.StopFastForward();
+            }
+        }
+
+        /// <summary>Werte für den Play/Pause-Abgriff im Hook (Start und nach jeder Config-Änderung).</summary>
+        private void UpdateMediaKeys(AppConfig cfg)
+        {
+            _selectMode = cfg.MediaSwitchMode == "select";
+            _switchGesture = cfg.MediaSwitchEnabled;
+            _playPauseShown = cfg.MediaPlayPauseShown;
+            _sourcesMax = cfg.MediaSourcesMax;
+            _sourcesTabs = cfg.MediaSourcesTabs;
+            _sourcesIdle = cfg.MediaSourcesIdle;
+            _sourcesIdleTabs = cfg.MediaSourcesIdleTabs;
+            _media.SourceOptions ??= () => (_sourcesMax, _sourcesTabs, _sourcesIdle, _sourcesIdleTabs);
+            _sourcesFixed = cfg.MediaSourcesFixed.ToList();
+            _media.FixedSources ??= () => _sourcesFixed;
+            _skipExcluded = cfg.MediaSkipExclude.ToList();
+            _skipExcludeMode = cfg.MediaSkipExcludeMode;
+            _media.SkipExcluded ??= () => _skipExcluded;
+            _media.ApplySkipExclude();
+        }
+
+        // ── Maus-Modus: Mausrad über dem Fenster einer App mit Ton regelt deren Lautstärke ──
+        private Input.MouseWheelVolume? _mouseWheel;
+        private System.Windows.Threading.DispatcherTimer? _audioNamesTimer;
+        private volatile HashSet<string> _audioNames = new(); // Apps mit Audio-Session (für den Maus-Hook, ohne COM im Hook)
+
+        private void SetupMouseMode()
+        {
+            _mouseWheel = new Input.MouseWheelVolume { HasAudio = name => _audioNames.Contains(name) };
+            _mouseWheel.Wheel += OnMouseWheelVolume;
+            if (_hook != null) _hook.MouseModeHotkeyPressed += () => Dispatcher.BeginInvoke(new Action(() => SetMouseMode(!(_mouseWheel?.IsOn ?? false), true)));
+            SetMouseMode(ConfigManager.Load().MouseMode, false);
+        }
+
+        /// <summary>Maus-Modus ein- oder ausschalten (Hotkey, Tray, Start); feedback = kurze OSD-Karte.</summary>
+        public void SetMouseMode(bool on, bool feedback)
+        {
+            if (_mouseWheel == null) return;
+            if (on)
+            {
+                RefreshAudioNames();
+                _audioNamesTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+                _audioNamesTimer.Tick -= OnAudioNamesTick;
+                _audioNamesTimer.Tick += OnAudioNamesTick;
+                _audioNamesTimer.Start();
+            }
+            else _audioNamesTimer?.Stop();
+            bool was = _mouseWheel.IsOn;
+            _mouseWheel.Set(on);
+            if (ConfigManager.Load().MouseMode != on) ConfigManager.Update(c => c.MouseMode = on);
+            if (was != on) Logger.Info($"Maus-Modus {(on ? "an" : "aus")}");
+            if (feedback) _osd?.ShowAction("\uE962", Loc.T("Maus-Modus", "Mouse mode"), on, 1500); // Mouse
+        }
+
+        private void OnAudioNamesTick(object? sender, EventArgs e) => RefreshAudioNames();
+
+        private void RefreshAudioNames()
+        {
+            try { _audioNames = _audio.GetSessions().Select(s => s.ProcessName).ToHashSet(StringComparer.OrdinalIgnoreCase); }
+            catch { /* beim nächsten Mal */ }
+        }
+
+        private void OnMouseWheelVolume(string app, int notches)
+        {
+            try
+            {
+                var cfg = ConfigManager.Load();
+                var sessions = _audio.GetSessions().Where(s => string.Equals(s.ProcessName, app, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (sessions.Count == 0) return;
+                var results = _audio.ChangeVolume(cfg, notches, _spotify, _youtube, sessions);
+                if (results.Count > 0) _osd?.Show(results, false);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Maus-Modus: {ex.Message}");
+            }
+        }
+
         /// <summary>Profil „Windows-Lautstärke über Windows“: Lautstärke-Tasten gehen an Windows durch.</summary>
         private void UpdateVolumeRouting(AppConfig cfg)
         {
+            UpdateMediaKeys(cfg);
             if (_hook != null) _hook.PassVolumeKeys = cfg.VolumeRoute() == "windows";
         }
 
@@ -462,7 +845,7 @@ namespace KnobFlyout
                 return;
             }
             var results = _audio.ChangeVolume(cfg, steps, _spotify, _youtube);
-            if (results.Count > 0) _osd?.Show(results, false);
+            if (results.Count > 0) _osd?.Show(results, false, _targetApp?.Selection(cfg));
             ToTutorial(t => t.OnVolumeResult(results, steps));
             ToSettings(w => w.OnVolumeResult(results));
         }
@@ -484,7 +867,7 @@ namespace KnobFlyout
             ToTutorial(t => t.OnMuteResult(r));
             ToSettings(w => w.OnMuteResult(r));
             if (r.Count == 0) return;
-            _osd?.Show(r.Select(x => (x.Name, 0)).ToList(), r[0].Muted);
+            _osd?.Show(r.Select(x => (x.Name, 0)).ToList(), r[0].Muted, _targetApp?.Selection(cfg));
         }
 
         /// <summary>Entspricht _do_profile_cycle()/_do_profile_cycle_impl() inkl. Skip-Modus.</summary>
@@ -502,7 +885,7 @@ namespace KnobFlyout
                 {
                     int i = Array.IndexOf(keys, current);
                     cfg.ActiveProfile = keys[(i + 1) % keys.Length];
-                    ConfigManager.Save(cfg);
+                    SaveActiveProfile(cfg.ActiveProfile);
                     _audio.InvalidateCache();
                     _osd?.ShowProfileSwitch();
                     return;
@@ -522,7 +905,7 @@ namespace KnobFlyout
                 if (active.Count == 1)
                 {
                     cfg.ActiveProfile = active[0];
-                    ConfigManager.Save(cfg);
+                    SaveActiveProfile(cfg.ActiveProfile);
                     _audio.InvalidateCache();
                     _osd?.ShowProfileSwitch();
                     return;
@@ -534,7 +917,7 @@ namespace KnobFlyout
                     string next = keys[(idx + step) % keys.Length];
                     if (!active.Contains(next)) continue;
                     cfg.ActiveProfile = next;
-                    ConfigManager.Save(cfg);
+                    SaveActiveProfile(next);
                     _audio.InvalidateCache();
                     _osd?.ShowProfileSwitch();
                     return;
@@ -543,6 +926,145 @@ namespace KnobFlyout
             catch (Exception ex)
             {
                 Logger.Error($"CycleProfile: {ex.Message}");
+            }
+            finally
+            {
+                Monitor.Exit(_profileLock);
+            }
+        }
+
+        /// <summary>Nur das aktive Profil speichern, alles andere bleibt wie auf der Platte (siehe ConfigManager.Update).</summary>
+        private static void SaveActiveProfile(string key) => ConfigManager.Update(c => c.ActiveProfile = key);
+
+        /// <summary>
+        /// „Nur eine App steuern“ (TargetAppTracker): Knopf über SessionVolumeController.Narrow, Skip über MediaController.PreferredSource,
+        /// Play/Pause-Taste und Hotkey über den Hook, Quellen im Flyout wählen nur aus (MediaController.PickOnly).
+        /// </summary>
+        private void SetupTargetApp()
+        {
+            var t = _targetApp = new TargetAppTracker(_audio, _media, _youtube);
+            _audio.Narrow = t.Narrow;
+            _youtube.PreferredTab = t.PreferredTab; // Knopf: gewählter Video-Tab statt des zuletzt gestarteten
+            t.Changed += (_, _) => Dispatcher.BeginInvoke(new Action(OnTargetAppChanged));
+            _media.PreferredSource = () => t.MediaTarget()?.Session;
+            _media.PreferredTab = () => t.TabTarget();
+            _media.Bridge = _youtube;
+            _media.SplitTabs = () => t.On;
+            _media.PickOnly = () => t.On;
+            _media.SourcePicked += source => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var cfg = ConfigManager.Load();
+                if (t.SelectSource(cfg, source) != null) ShowTargetOsd(cfg);
+            }));
+            if (_hook != null)
+            {
+                _hook.TargetHotkeyActive = () => t.On;
+                // Play/Pause gehört KnobFlyout: Quelle im Flyout (Einstellung), Ziel-App, oder „Quelle wechseln“ wählt nur
+                // (dann steuert die Taste die gewählte Quelle)
+                _hook.PlayPauseToTarget = () => (_playPauseShown && _media.HasSession) || t.RoutesMedia
+                    || (_selectMode && (_switchGesture || _media.UserPicked));
+                _hook.TargetAppHotkeyPressed += () => Dispatcher.BeginInvoke(new Action(() => CycleTargetApp(+1)));
+                _hook.PlayPausePressed += () => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_playPauseShown && _media.HasSession) { _media.TogglePlayPause(); return; } // Quelle bzw. Video-Tab im Flyout
+                    if (t.TabTarget() is { } tab && _youtube.Command(tab, "toggle")) return; // Video-Tab
+                    var source = t.MediaTarget();
+                    if (source != null) _media.TogglePlayPause(source.Session);
+                    else if (_media.UserPicked) _media.TogglePlayPause();    // per „Quelle wechseln“ gewählte (auch Video-Tab)
+                    else _media.TogglePlayPauseCurrent();                    // wie Windows: aktuelle Session
+                }));
+            }
+            t.Apply(ConfigManager.Load());
+        }
+
+        /// <summary>Ziel von selbst gewechselt (neu gestartete App wird Ziel, das alte Ziel wurde beendet): Flyout zeigt jetzt dessen Wiedergabe.</summary>
+        private async void OnTargetAppChanged()
+        {
+            try
+            {
+                if (_targetApp?.TabTarget() is { } tab)
+                {
+                    if (tab == _media.CurrentTab) return;
+                    _media.ShowTab(tab); // Changed → Flyout zeigt den Tab
+                    return;
+                }
+                var source = _targetApp?.MediaTarget();
+                if (source == null || (source.AppId == _media.CurrentAppId && _media.CurrentTab == null)) return;
+                _media.ShowSource(source.Session);
+                await ShowMediaAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Ziel-App: {ex.Message}");
+            }
+        }
+
+        /// <summary>Hotkey bzw. Klick/Mausrad im OSD: nächste (dir +1) oder vorige App wird Ziel.</summary>
+        private void CycleTargetApp(int dir)
+        {
+            var cfg = ConfigManager.Load();
+            if (_targetApp?.Cycle(cfg, dir) == null) return;
+            AfterTargetPicked(cfg);
+        }
+
+        /// <summary>Pill im OSD: diese App wird Ziel.</summary>
+        private void PickTargetApp(string app)
+        {
+            var cfg = ConfigManager.Load();
+            if (_targetApp?.Select(cfg, app) != true) return;
+            AfterTargetPicked(cfg);
+        }
+
+        /// <summary>Neues Ziel von Hand gewählt: OSD zeigt es, das Flyout wechselt zu seiner Wiedergabe (taucht dafür nicht extra auf).</summary>
+        private async void AfterTargetPicked(AppConfig cfg)
+        {
+            try
+            {
+                ShowTargetOsd(cfg);
+                if (_targetApp?.TabTarget() is { } tab)
+                {
+                    // ShowTab meldet Changed → Flyout erscheint; von Hand gewählt soll es nur wechseln, wenn es schon zu sehen ist
+                    if (tab != _media.CurrentTab && _mediaOsd != null && _mediaOsd.IsVisible) _media.ShowTab(tab);
+                    return;
+                }
+                var source = _targetApp?.MediaTarget();
+                if (source == null || (source.AppId == _media.CurrentAppId && _media.CurrentTab == null)) return;
+                _media.ShowSource(source.Session);
+                if (_mediaOsd != null && _mediaOsd.IsVisible) await ShowMediaAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Ziel-App: {ex.Message}");
+            }
+        }
+
+        /// <summary>Lautstärke-OSD der Ziel-App mit Auswahl (ohne etwas zu ändern).</summary>
+        private void ShowTargetOsd(AppConfig cfg)
+        {
+            if (cfg.VolumeRoute() != "apps") return;
+            var states = _audio.ReadControlled(cfg, _spotify, _youtube);
+            if (states.Count == 0) return;
+            _osd?.Show(states.Select(x => (x.Name, x.Value)).ToList(), states[0].Muted, _targetApp?.Selection(cfg));
+        }
+
+        /// <summary>Automatisch wechseln: eine zugewiesene App hat neu losgespielt → ihr Profil aktiv.</summary>
+        private void AutoSwitchProfile(string profile, string app)
+        {
+            if (!Monitor.TryEnter(_profileLock)) return; // Wechsel per Hotkey läuft gerade
+            try
+            {
+                var cfg = ConfigManager.Load();
+                if (!cfg.AutoProfile || cfg.LiteMode || cfg.ActiveProfile == profile || !ProfileDefinitions.Keys(cfg).Contains(profile)) return;
+                cfg.ActiveProfile = profile;
+                SaveActiveProfile(profile);
+                _audio.InvalidateCache();
+                Logger.Info($"Profil automatisch gewechselt: {profile} ({app} spielt)");
+                if (cfg.AutoProfileOsd) _osd?.ShowProfileSwitch();
+                UpdateVolumeRouting(cfg);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"AutoSwitchProfile: {ex.Message}");
             }
             finally
             {
@@ -612,7 +1134,8 @@ namespace KnobFlyout
 
                 if (autoAssigned.Count > 0)
                 {
-                    ConfigManager.Save(cfg);
+                    // nur die Zuweisungen schreiben (dazwischen wurden Sessions und Pfade gelesen, die Config kann sich geändert haben)
+                    ConfigManager.Update(c => { foreach (var (process, profile) in autoAssigned) Settings.AppRow.Assign(c, process, profile); });
                     _audio.InvalidateCache();
                     foreach (var (process, profile) in autoAssigned) Logger.Info($"Automatisch einsortiert: {process} → {profile}");
                     ToTutorial(t => t.OnAppsAutoAssigned(autoAssigned));
@@ -666,36 +1189,29 @@ namespace KnobFlyout
         {
             try
             {
-                var cfg = ConfigManager.Load();
-                if (!cfg.SnapEnabled || cfg.SnapPositions.Count == 0) return; // Snap aus → Hotkey macht in diesem Fall nichts (kein Profilwechsel, kein Snap)
-
-                _snapIdx = (_snapIdx + 1) % cfg.SnapPositions.Count;
-                var pos = cfg.SnapPositions[_snapIdx];
-                cfg.OsdX = pos.X;
-                cfg.OsdY = pos.Y;
-                cfg.OsdCornerPreset = "custom"; // Snap-Punkt = eigene Position
-
-                // Hat der Punkt eine eigene Flyout-Position, stehen OSD und Flyout genau dort - auch bei
-                // "Zusammen": das Anhängen wird dafür ausgesetzt (snap_independent), sonst würde eins
-                // der beiden die gespeicherte Stelle ignorieren und am anderen kleben.
-                cfg.SnapIndependent = false;
-                bool hasMedia = pos.MediaX.HasValue && pos.MediaY.HasValue;
-                if (hasMedia)
+                if (ConfigManager.Load().SnapPositions.Count == 0) return; // keine Position gespeichert → Halten macht nichts (kein Profilwechsel). „Mit der Maus verschieben“ gilt nur fürs Ziehen
+                SnapPosition? pos = null;
+                double? mediaHeight = null; // nur messen, wenn nötig (Fenster bauen kostet)
+                var probeCfg = ConfigManager.Load();
+                var cfg = ConfigManager.Update(c =>
                 {
-                    cfg.MediaOsdX = pos.MediaX;
-                    cfg.MediaOsdY = pos.MediaY;
-                    cfg.MediaCornerPreset = "custom";
-                    cfg.SnapIndependent = cfg.OsdLayout == "combined";
-                }
-                else if (cfg.OsdFollowsMedia())
-                {
-                    // Nur eine Position im Punkt: sie gilt für den Anker (hier das Flyout).
-                    cfg.MediaOsdX = pos.X;
-                    cfg.MediaOsdY = pos.Y;
-                    cfg.MediaCornerPreset = "custom";
-                }
+                    if (c.SnapPositions.Count == 0) return;
 
-                ConfigManager.Save(cfg);
+                    _snapIdx = (_snapIdx + 1) % c.SnapPositions.Count;
+                    pos = c.SnapPositions[_snapIdx];
+                    // Teile mit Kachel werden zur Kachel-Auswahl (stimmen nach jedem Auflösungswechsel), Teile ohne Kachel
+                    // zur eigenen Position; „Zusammen“ mit zwei Stellen setzt das Anhängen aus (SnapPoints.ApplyTo)
+                    SnapPoints.ApplyTo(c, pos, () => mediaHeight ??= SnapPoints.MediaHeight(probeCfg));
+                });
+                if (pos == null) return;
+                // Protokoll: welche Position, wohin, und ob sie auf einem Bildschirm liegt (Meldung: „Fenster wird nicht verschoben“)
+                var mons = Placement.Monitors();
+                string Part(string? tile, string? device, int? x, int? y) => SnapPoints.IsTile(tile)
+                    ? $"Kachel {tile} auf {(string.IsNullOrEmpty(device) ? "Hauptbildschirm" : device)}" : $"{x},{y}";
+                Logger.Info($"Position {_snapIdx + 1}/{cfg.SnapPositions.Count}: OSD {Part(pos.OsdTile, pos.OsdDevice, pos.X, pos.Y)}"
+                    + (pos.MediaX.HasValue || SnapPoints.IsTile(pos.MediaTile) ? $", Flyout {Part(pos.MediaTile, pos.MediaDevice, pos.MediaX, pos.MediaY)}" : "")
+                    + (SnapPoints.IsTile(pos.OsdTile) || Placement.OnAnyMonitor(pos.X, pos.Y, mons) ? "" : " – liegt auf keinem Bildschirm")
+                    + $" ({Placement.Describe(Placement.ToRefs(mons))})");
                 _osdFollowsMedia = cfg.OsdFollowsMedia();
 
                 _osd?.ShowSnapMove(_snapIdx, cfg.SnapPositions.Count);
@@ -852,6 +1368,9 @@ namespace KnobFlyout
             _osdFollowsMedia = cfg.OsdFollowsMedia();
             _audio.InvalidateCache();
             _youtube.Apply(cfg);
+            _autoProfile?.Apply(cfg);
+            _targetApp?.Apply(cfg);
+            if (_mouseWheel != null && _mouseWheel.IsOn != cfg.MouseMode) SetMouseMode(cfg.MouseMode, false);
             if (_mediaOsd != null && _mediaOsd.IsVisible)
                 _mediaOsd.ApplyPosition(cfg, _osd!);
             _osd?.Reposition();
@@ -880,6 +1399,10 @@ namespace KnobFlyout
             _hook?.Dispose();
             _tray?.Dispose();
             _worker.Dispose();
+            _autoProfile?.Dispose();
+            _mouseWheel?.Dispose();
+            _audioNamesTimer?.Stop();
+            _targetApp?.Dispose();
             _audio.Dispose();
             _spotify.Dispose();
             _youtube.Dispose();

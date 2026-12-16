@@ -165,8 +165,8 @@ namespace KnobFlyout.Settings
                         AddLink(body, "\uE8D6", T("Spotify einrichten", "Set up Spotify"), T("Öffnet die Einstellungen auf der Seite „Spotify“", "Opens the settings on the “Spotify” page"), "spotify");
                     }),
                 Item(Volume, "\uE714", "#ef4444", () => T("Videos im Browser regeln", "Control videos in the browser"),
-                    () => T("Mit dem Browser-Addon regelt der Knopf nur den Video-Player (YouTube, Twitch, TikTok, Instagram, Netflix, Prime Video, Disney+, Crunchyroll, Joyn, VOE, Jellyfin), andere Tabs bleiben gleich.",
-                        "With the browser add-on the knob controls only the video player (YouTube, Twitch, TikTok, Instagram, Netflix, Prime Video, Disney+, Crunchyroll, Joyn, VOE, Jellyfin), other tabs stay the same."),
+                    () => T("Mit dem Browser-Addon regelt der Knopf nur den Video-Player (YouTube, Twitch, TikTok, Instagram, Netflix, Prime Video, Disney+, Eurosport, discovery+, Crunchyroll, Joyn, VOE, Jellyfin), andere Tabs bleiben gleich.",
+                        "With the browser add-on the knob controls only the video player (YouTube, Twitch, TikTok, Instagram, Netflix, Prime Video, Disney+, Eurosport, discovery+, Crunchyroll, Joyn, VOE, Jellyfin), other tabs stay the same."),
                     () => T("Nur das Video statt den ganzen Browser", "Just the video instead of the whole browser"),
                     () => StageLive(media: false), body =>
                     {
@@ -528,24 +528,19 @@ namespace KnobFlyout.Settings
             body.Children.Add(SwitchCard("\uE712", T("„…“-Knopf anzeigen", "Show “…” button"), null, cfg.MediaShowMore, (c, v) => c.MediaShowMore = v));
             body.Children.Add(new Border { Height = 6 });
             body.Children.Add(Heading(T("Einträge im Menü", "Items in the menu")));
-            var options = SettingsWindow.MoreMenuOptions();
-            var rows = new StackPanel();
-            foreach (var (key, label) in options)
+            var order = SettingsWindow.MoreMenuOptions().Select(o => o.Key).ToArray();
+            // Kacheln wie in den Einstellungen, schmal: vier je Reihe; die lange Liste scrollt in sich, die Seite selbst nicht
+            var tiles = SettingsWindow.MoreMenuTiles(cfg.MediaMoreItems.ToList(), (item, on) => Live(c =>
             {
-                string item = key;
-                var row = OptionRow(label, Toggle(cfg.MediaMoreItems.Contains(item), on => Live(c =>
-                {
-                    c.MediaMoreItems.Remove(item);
-                    if (on) c.MediaMoreItems.Add(item);
-                    // Feste Reihenfolge wie im Menü, unabhängig von der Klick-Reihenfolge.
-                    c.MediaMoreItems = options.Select(o => o.Key).Where(c.MediaMoreItems.Contains).ToList();
-                })));
-                row.Margin = new Thickness(0, 1, 0, 1); // 13 Einträge: enger, damit die Seite ohne Scrollen passt
-                rows.Children.Add(row);
-            }
-            body.Children.Add(new Border
+                c.MediaMoreItems.Remove(item);
+                if (on) c.MediaMoreItems.Add(item);
+                // Feste Reihenfolge wie im Menü, unabhängig von der Klick-Reihenfolge.
+                c.MediaMoreItems = order.Where(c.MediaMoreItems.Contains).ToList();
+            }), compact: true);
+            body.Children.Add(new ScrollViewer
             {
-                Background = CardBg, BorderBrush = CardBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 8, 14, 8), Child = rows,
+                Content = tiles, MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 4, 0),
             });
         }
     }

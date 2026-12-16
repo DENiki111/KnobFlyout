@@ -28,6 +28,8 @@ namespace KnobFlyout.Settings
         public static Brush NavHoverBg = Brushes.Black;
         public static Brush Accent = B("#0078D4");
         public static string AccentHex = "#0078D4"; // für Vorlagen aus XAML-Text (Schalter, Häkchen)
+        /// <summary>Akzentfarbe als Schrift (Links, Schritt-Anzeige): auf dem Seitenhintergrund mindestens 4,5:1 lesbar.</summary>
+        public static Brush AccentText = B("#0067C0");
 
         /// <summary>Aussehen der Einstellungen: "classic", "midnight" oder "tiles" (siehe ApplyTheme).</summary>
         public static string Design { get; private set; } = "classic";
@@ -75,8 +77,45 @@ namespace KnobFlyout.Settings
                 SetMidnight(Hex(fadeTop, Config.AppConfig.DefaultFadeTop), Hex(fadeBottom, Config.AppConfig.DefaultFadeBottom));
             else
                 SetClassic(light);
+            // Lesbarkeit (WCAG 4,5:1): weiße Schrift auf Akzentflächen (Knöpfe, Kacheln, Chips) und Akzent als Schrift
+            var accent = ((SolidColorBrush)Accent).Color;
+            SetAccent(Readable(accent, Colors.White));
+            AccentText = C(Readable(accent, ((SolidColorBrush)ContentBg).Color));
             SwitchTemplate = BuildSwitchTemplate(true);
             SwitchTemplateStill = BuildSwitchTemplate(false);
+        }
+
+        /// <summary>Text ausgewogen umbrechen (kein einzelnes Wort in der letzten Zeile); liefert den Rahmen zum Einhängen.</summary>
+        public static BalanceBox Balanced(TextBlock tb)
+        {
+            if (tb.HorizontalAlignment == HorizontalAlignment.Stretch) tb.HorizontalAlignment = HorizontalAlignment.Left;
+            return new BalanceBox { Child = tb, HorizontalAlignment = tb.HorizontalAlignment == HorizontalAlignment.Center ? HorizontalAlignment.Center : HorizontalAlignment.Stretch };
+        }
+
+        /// <summary>Kontrastverhältnis nach WCAG (1–21).</summary>
+        public static double Contrast(Color a, Color b)
+        {
+            static double Ch(byte v) { double x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
+            static double L(Color c) => 0.2126 * Ch(c.R) + 0.7152 * Ch(c.G) + 0.0722 * Ch(c.B);
+            double la = L(a), lb = L(b);
+            return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+        }
+
+        /// <summary>Farbe so weit abdunkeln (heller Grund) bzw. aufhellen (dunkler Grund), bis sie darauf lesbar ist; Farbton bleibt.</summary>
+        public static Color Readable(Color c, Color bg, double ratio = 4.5)
+        {
+            if (Contrast(c, bg) >= ratio) return c;
+            bool darken = Contrast(Colors.Black, bg) > Contrast(Colors.White, bg);
+            var (h, s) = HueSat(c);
+            double max = Math.Max(c.R, Math.Max(c.G, c.B)) / 255.0, min = Math.Min(c.R, Math.Min(c.G, c.B)) / 255.0, l = (max + min) / 2;
+            var result = c;
+            for (int i = 0; i < 100 && Contrast(result, bg) < ratio; i++)
+            {
+                l = Math.Clamp(darken ? l - 0.01 : l + 0.01, 0, 1);
+                result = FromHsl(h, s, l);
+                if (l is 0 or 1) break;
+            }
+            return result;
         }
 
         private static void SetAccent(Color c)
@@ -314,7 +353,7 @@ namespace KnobFlyout.Settings
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
             text.Children.Add(new TextBlock { Text = title, FontSize = 14, Foreground = Fg, TextWrapping = TextWrapping.Wrap });
             if (!string.IsNullOrEmpty(description))
-                text.Children.Add(new TextBlock { Text = description, FontSize = 12, Foreground = SubFg, TextWrapping = TextWrapping.Wrap });
+                text.Children.Add(Balanced(new TextBlock { Text = description, FontSize = 12, Foreground = SubFg, TextWrapping = TextWrapping.Wrap })); // kein Wort allein in der letzten Zeile
             Grid.SetColumn(text, 1);
             grid.Children.Add(text);
 
@@ -408,29 +447,74 @@ namespace KnobFlyout.Settings
             return CardShell(panel);
         }
 
+        /// <summary>Symbol, Titel und Beschreibung im Kopf einer Karte (SettingCard, ContentCard, ExpanderCard), um sie nach dem Bau zu ändern.</summary>
+        public static (TextBlock? Icon, TextBlock? Title, TextBlock? Description) CardHead(Border card)
+        {
+            Grid? header = card.Child switch
+            {
+                Grid g => g,
+                StackPanel { Children.Count: > 0 } sp => sp.Children[0] switch { Border { Child: Grid g } => g, Grid g => g, _ => null },
+                _ => null,
+            };
+            if (header == null || header.Children.Count < 2) return (null, null, null);
+            var icon = header.Children[0] switch { TextBlock tb => tb, Border { Child: TextBlock tb } => tb, _ => null };
+            TextBlock? title = null, desc = null;
+            if (header.Children[1] is StackPanel text)
+            {
+                if (text.Children.Count > 0) title = text.Children[0] as TextBlock;
+                if (text.Children.Count > 1) desc = text.Children[1] switch { TextBlock tb => tb, Decorator { Child: TextBlock tb } => tb, _ => null };
+            }
+            return (icon, title, desc);
+        }
+
         /// <summary>Zeile im aufgeklappten Teil einer Karte: Beschriftung links, Bedienelement rechts.</summary>
         /// <summary>Umschalter mit wenigen Möglichkeiten nebeneinander; pick läuft nur beim Wechsel.</summary>
-        public static FrameworkElement Segments((string Key, string Label)[] items, string current, Action<string> pick)
+        /// <summary>
+        /// Auswahl als Segmente; die gewählte ist hervorgehoben. Ein Klick hebt sofort die neue hervor (auch wenn die Seite danach
+        /// nicht neu aufgebaut wird) und meldet sie über pick.
+        /// </summary>
+        public static FrameworkElement Segments((string Key, string Label)[] items, string current, Action<string> pick) =>
+            Segments(items, current, pick, out _);
+
+        /// <summary>Wie oben; select hebt von außen eine andere Wahl hervor (ohne pick), ein Schlüssel ohne Segment hebt keins hervor.</summary>
+        public static FrameworkElement Segments((string Key, string Label)[] items, string current, Action<string> pick, out Action<string> select)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var segs = new List<(string Key, Border Seg, TextBlock Text)>();
+            void Paint()
+            {
+                foreach (var (key, seg, text) in segs)
+                {
+                    bool on = key == current;
+                    seg.Background = on ? Accent : Brushes.Transparent;
+                    text.Foreground = on ? Brushes.White : Fg;
+                    seg.Cursor = on ? null : System.Windows.Input.Cursors.Hand;
+                }
+            }
             foreach (var (key, label) in items)
             {
-                bool on = key == current;
                 string chosen = key;
-                var seg = new Border
+                var text = new TextBlock { Text = label, FontSize = 12 };
+                var seg = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(12, 4, 12, 5), Child = text };
+                seg.MouseEnter += (_, _) => { if (chosen != current) Motion.Fade(seg, HoverBg); };
+                seg.MouseLeave += (_, _) => { if (chosen != current) Motion.Fade(seg, Brushes.Transparent); };
+                seg.MouseLeftButtonUp += (_, _) =>
                 {
-                    Background = on ? Accent : Brushes.Transparent, CornerRadius = new CornerRadius(5), Padding = new Thickness(12, 4, 12, 5),
-                    Cursor = System.Windows.Input.Cursors.Hand,
-                    Child = new TextBlock { Text = label, FontSize = 12, Foreground = on ? Brushes.White : Fg },
+                    if (chosen == current) return;
+                    current = chosen;
+                    seg.BeginAnimation(Border.BackgroundProperty, null);
+                    Paint();
+                    pick(chosen);
                 };
-                if (!on)
-                {
-                    seg.MouseEnter += (_, _) => Motion.Fade(seg, HoverBg);
-                    seg.MouseLeave += (_, _) => Motion.Fade(seg, Brushes.Transparent);
-                    seg.MouseLeftButtonUp += (_, _) => pick(chosen);
-                }
+                segs.Add((key, seg, text));
                 row.Children.Add(seg);
             }
+            Paint();
+            select = key =>
+            {
+                current = key;
+                Paint();
+            };
             return new Border
             {
                 Background = FieldBg, BorderBrush = FieldBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7), Padding = new Thickness(2), Child = row,
@@ -531,6 +615,7 @@ namespace KnobFlyout.Settings
                 Text = value.ToString(format), Foreground = SubFg, MinWidth = 56, TextAlignment = TextAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0),
             };
+            System.Windows.Documents.Typography.SetNumeralAlignment(val, FontNumeralAlignment.Tabular); // Wert springt beim Ziehen nicht
             var slider = new Slider { Minimum = min, Maximum = max, Value = value, Width = width, VerticalAlignment = VerticalAlignment.Center };
             if (tick > 0)
             {
@@ -611,7 +696,7 @@ namespace KnobFlyout.Settings
             Foreground = Fg,
             BorderBrush = FieldBorder,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(6, 4, 6, 4),
+            Padding = new Thickness(10, 0, 10, 0), // Höhe und Rundung kommen aus dem TextBox-Stil in Theme.xaml
             Margin = new Thickness(0, 0, 0, 6),
         };
 
@@ -706,6 +791,8 @@ namespace KnobFlyout.Settings
         public static void ApplyControlTheme(Window w)
         {
             w.Resources["ThemeFg"] = Fg;
+            w.Resources["ThemeSub"] = SubFg;
+            w.Resources["ThemeCard"] = CardBg;
             w.Resources["ThemeField"] = FieldBg;
             w.Resources["ThemeBorder"] = FieldBorder;
             w.Resources["ThemeHover"] = HoverBg;
@@ -775,8 +862,10 @@ namespace KnobFlyout.Settings
         /// </summary>
         /// <param name="emptyText">Anzeige, wenn kein Hotkey gesetzt ist (z.B. "Play/Pause-Taste" als Vorgabe).</param>
         /// <param name="format">Anzeige eines gesetzten Hotkeys (z.B. "Strg + P"), sonst der gespeicherte Text.</param>
+        /// <param name="anyKey">Eigene Hotkeys: auch eine Modifier-Taste allein (drücken und loslassen) und die Tasten des Knopfs
+        /// (Lauter/Leiser/Stumm, die sonst KnobFlyout gehören) lassen sich aufnehmen.</param>
         public static UIElement HotkeyCapture(string current, Action<string> onChanged, bool allowClear = true, string? emptyText = null,
-            Func<string, string>? format = null, double width = 180)
+            Func<string, string>? format = null, double width = 180, bool anyKey = false)
         {
             string saved = current ?? "";
             string Shown(string v) => string.IsNullOrWhiteSpace(v) ? emptyText ?? Loc.T("Nicht festgelegt", "Not set") : format?.Invoke(v) ?? v;
@@ -795,27 +884,95 @@ namespace KnobFlyout.Settings
             void ShowValidity()
             {
                 // Nur ein ungültiger gespeicherter Wert wird angezeigt (z.B. von Hand in der Config eingetragen).
-                bool invalid = saved.Length > 0 && Input.HotkeyParser.Parse(saved).Item2 == 0;
+                bool invalid = saved.Length > 0 && (anyKey ? Input.HotkeyParser.ParseAny(saved) : Input.HotkeyParser.Parse(saved)).Item2 == 0;
                 SetStatus(invalid ? Loc.T("Ungültig – wird ignoriert", "Invalid – ignored") : "");
             }
             ShowValidity();
 
             bool capturing = false;
+            var pressedMods = new List<string>(); // anyKey: Modifier in der Reihenfolge des Drückens
+            Action<int>? knobCapture = null;
+
+            static List<string> HeldMods()
+            {
+                var mods = new List<string>();
+                var held = System.Windows.Input.Keyboard.Modifiers;
+                if ((held & System.Windows.Input.ModifierKeys.Control) != 0) mods.Add("ctrl");
+                if ((held & System.Windows.Input.ModifierKeys.Alt) != 0) mods.Add("alt");
+                if ((held & System.Windows.Input.ModifierKeys.Shift) != 0) mods.Add("shift");
+                if (System.Windows.Input.Keyboard.IsKeyDown(System.Windows.Input.Key.LWin) || System.Windows.Input.Keyboard.IsKeyDown(System.Windows.Input.Key.RWin)) mods.Add("win");
+                return mods;
+            }
+            static string? ModName(System.Windows.Input.Key k) => k switch
+            {
+                System.Windows.Input.Key.LeftCtrl or System.Windows.Input.Key.RightCtrl => "ctrl",
+                System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift => "shift",
+                System.Windows.Input.Key.LeftAlt or System.Windows.Input.Key.RightAlt => "alt",
+                System.Windows.Input.Key.LWin or System.Windows.Input.Key.RWin => "win",
+                _ => null,
+            };
+            void EndKnobCapture()
+            {
+                if (knobCapture != null && ReferenceEquals(Input.LowLevelKeyboardHook.KeyCapture, knobCapture)) Input.LowLevelKeyboardHook.KeyCapture = null;
+                knobCapture = null;
+            }
+            // Fokus ganz abgeben (auch den logischen), sonst startet ein erneuter Klick ins Feld die Aufnahme nicht
+            void Release()
+            {
+                System.Windows.Input.Keyboard.ClearFocus();
+                if (System.Windows.Input.FocusManager.GetFocusScope(box) is { } scope && ReferenceEquals(System.Windows.Input.FocusManager.GetFocusedElement(scope), box))
+                    System.Windows.Input.FocusManager.SetFocusedElement(scope, null);
+            }
+            void Finish(string combo)
+            {
+                saved = combo;
+                capturing = false;
+                EndKnobCapture();
+                box.Text = Shown(combo);
+                SetStatus("");
+                onChanged(combo);
+                Release();
+            }
 
             box.GotFocus += (_, _) =>
             {
                 capturing = true;
+                pressedMods.Clear();
                 box.Text = Loc.T("Taste(n) drücken …", "Press key(s) …");
                 SetStatus(Loc.T("Esc = abbrechen", "Esc = cancel"));
+                if (anyKey)
+                {
+                    // Knopf (Lautstärke-Tasten): kommt nur über den Hook an, solange die Aufnahme läuft
+                    knobCapture = vk =>
+                    {
+                        if (!capturing || Input.HotkeyParser.NameForVk(vk) is not { } name) return;
+                        var mods = HeldMods();
+                        Finish(mods.Count > 0 ? string.Join("+", mods) + "+" + name : name);
+                    };
+                    Input.LowLevelKeyboardHook.KeyCapture = knobCapture;
+                }
             };
 
+            box.Unloaded += (_, _) => EndKnobCapture(); // Seite/Fenster zu während der Aufnahme
             box.LostFocus += (_, _) =>
             {
+                EndKnobCapture();
                 if (!capturing) return;
                 capturing = false;
                 box.Text = Shown(saved);
                 ShowValidity();
             };
+
+            if (anyKey)
+                box.PreviewKeyUp += (_, e) =>
+                {
+                    // Modifier allein: drücken und wieder loslassen, ohne andere Taste dazwischen
+                    if (!capturing) return;
+                    var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+                    if (ModName(key) == null || pressedMods.Count == 0) return;
+                    e.Handled = true;
+                    Finish(string.Join("+", pressedMods));
+                };
 
             box.PreviewKeyDown += (_, e) =>
             {
@@ -827,9 +984,10 @@ namespace KnobFlyout.Settings
                 if (key == System.Windows.Input.Key.Escape)
                 {
                     capturing = false;
+                    EndKnobCapture();
                     box.Text = Shown(saved);
                     ShowValidity();
-                    System.Windows.Input.Keyboard.ClearFocus();
+                    Release();
                     return;
                 }
 
@@ -847,6 +1005,7 @@ namespace KnobFlyout.Settings
 
                 if (pureModifier)
                 {
+                    if (anyKey && ModName(key) is { } modName && !pressedMods.Contains(modName)) pressedMods.Add(modName);
                     // Nur Vorschau anzeigen, noch nicht übernehmen – wartet auf die Haupttaste.
                     box.Text = mods.Count > 0 ? string.Join("+", mods) + "+…" : Loc.T("Taste(n) drücken …", "Press key(s) …");
                     return;
@@ -861,14 +1020,7 @@ namespace KnobFlyout.Settings
                 }
 
                 mods.Remove(name); // falls Haupttaste selbst ein Modifier-Name wäre (sollte nicht vorkommen)
-                string combo = mods.Count > 0 ? string.Join("+", mods) + "+" + name : name;
-
-                saved = combo;
-                capturing = false;
-                box.Text = Shown(combo);
-                SetStatus("");
-                onChanged(combo);
-                System.Windows.Input.Keyboard.ClearFocus();
+                Finish(mods.Count > 0 ? string.Join("+", mods) + "+" + name : name);
             };
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -883,6 +1035,7 @@ namespace KnobFlyout.Settings
                 {
                     saved = "";
                     capturing = false;
+                    EndKnobCapture();
                     box.Text = Shown(saved);
                     SetStatus("");
                     onChanged("");
@@ -906,6 +1059,99 @@ namespace KnobFlyout.Settings
         public static void InputHint(TextBox box, string hint)
         {
             box.ToolTip = hint;
+        }
+    }
+
+    public enum StatusKind { Ok, Error, Warning, Busy }
+
+    /// <summary>
+    /// Statuszeile mit Fluent-Symbol statt Emoji: Erfolg/Fehler/Warnung in lesbaren Theme-Farben (wie die Windows-Statusfarben),
+    /// „läuft“ mit drehendem Ladekreis.
+    /// </summary>
+    internal sealed class StatusText : StackPanel
+    {
+        private readonly TextBlock _icon = new() { FontFamily = UiHelpers.IconFont, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 8, 0) };
+        private readonly System.Windows.Shapes.Path _ring;
+        private readonly TextBlock _text = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+
+        public StatusText()
+        {
+            Orientation = Orientation.Horizontal;
+            // Ladekreis: Dreiviertel-Bogen, dreht sich
+            var fig = new PathFigure { StartPoint = new Point(7, 1), IsClosed = false };
+            fig.Segments.Add(new ArcSegment(new Point(1, 7), new Size(6, 6), 0, true, SweepDirection.Clockwise, true));
+            _ring = new System.Windows.Shapes.Path
+            {
+                Data = new PathGeometry(new[] { fig }), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                Width = 14, Height = 14, Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center,
+                RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(), Visibility = Visibility.Collapsed,
+            };
+            Children.Add(_icon);
+            Children.Add(_ring);
+            Children.Add(_text);
+        }
+
+        public void Set(StatusKind kind, string text)
+        {
+            bool light = UiHelpers.Light;
+            Color color = kind switch
+            {
+                StatusKind.Ok => light ? Color.FromRgb(0x0F, 0x7B, 0x0F) : Color.FromRgb(0x6C, 0xCB, 0x5F),
+                StatusKind.Error => light ? Color.FromRgb(0xC4, 0x2B, 0x1C) : Color.FromRgb(0xFF, 0x99, 0xA4),
+                StatusKind.Warning => light ? Color.FromRgb(0x9D, 0x5D, 0x00) : Color.FromRgb(0xFC, 0xE1, 0x00),
+                _ => ((SolidColorBrush)UiHelpers.SubFg).Color,
+            };
+            var brush = new SolidColorBrush(color);
+            _text.Text = text;
+            _text.Foreground = kind == StatusKind.Busy ? UiHelpers.Fg : brush;
+            _icon.Foreground = brush;
+            _icon.Text = kind switch { StatusKind.Ok => "", StatusKind.Error => "", StatusKind.Warning => "", _ => "" }; // CheckMark, ErrorBadge, Warning
+            bool busy = kind == StatusKind.Busy;
+            _icon.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            _ring.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            _ring.Stroke = UiHelpers.Accent;
+            var rot = (RotateTransform)_ring.RenderTransform;
+            if (busy)
+                rot.BeginAnimation(RotateTransform.AngleProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 360, TimeSpan.FromSeconds(0.9)) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
+            else
+                rot.BeginAnimation(RotateTransform.AngleProperty, null);
+        }
+    }
+
+    /// <summary>
+    /// Rahmen um einen Text, der wie CSS „text-wrap: balance“ umbricht: so viele Zeilen wie nötig, aber gleichmäßig lang,
+    /// damit kein einzelnes Wort allein in der letzten Zeile steht. Der Text wird dafür schmaler gemessen; er steht links
+    /// bzw. mittig (nicht gestreckt). <see cref="UiHelpers.Balanced"/>.
+    /// </summary>
+    internal sealed class BalanceBox : Decorator
+    {
+        protected override Size MeasureOverride(Size constraint)
+        {
+            if (Child is not TextBlock tb || double.IsInfinity(constraint.Width) || tb.TextWrapping == TextWrapping.NoWrap || string.IsNullOrEmpty(tb.Text))
+                return base.MeasureOverride(constraint);
+            double extra = tb.Margin.Left + tb.Margin.Right + tb.Padding.Left + tb.Padding.Right;
+            double w = Math.Min(constraint.Width, tb.MaxWidth) - extra;
+            if (w < 40) return base.MeasureOverride(constraint);
+            int lines = LinesAt(tb, w);
+            if (lines < 2) return base.MeasureOverride(constraint);
+            double lo = w / lines * 0.8, hi = w; // schmalste Breite mit gleicher Zeilenzahl
+            for (int i = 0; i < 14; i++)
+            {
+                double mid = (lo + hi) / 2;
+                if (LinesAt(tb, mid) > lines) lo = mid; else hi = mid;
+            }
+            tb.Measure(new Size(Math.Min(constraint.Width, Math.Ceiling(hi) + 1 + extra), constraint.Height));
+            return tb.DesiredSize;
+        }
+
+        private static int LinesAt(TextBlock tb, double width)
+        {
+            var tf = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
+            double dip = VisualTreeHelper.GetDpi(tb).PixelsPerDip;
+            var ft = new FormattedText(tb.Text, System.Globalization.CultureInfo.CurrentUICulture, tb.FlowDirection, tf, tb.FontSize, Brushes.Black, dip)
+            { MaxTextWidth = Math.Max(1, width) };
+            var one = new FormattedText("Ag", System.Globalization.CultureInfo.CurrentUICulture, tb.FlowDirection, tf, tb.FontSize, Brushes.Black, dip);
+            return (int)Math.Round(ft.Height / one.Height);
         }
     }
 }

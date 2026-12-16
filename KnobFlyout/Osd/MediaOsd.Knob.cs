@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
@@ -35,7 +35,7 @@ namespace KnobFlyout.Osd
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             const double art = 60;
             _art.Width = _art.Height = art;
-            _art.CornerRadius = new CornerRadius(10);
+            _art.CornerRadius = new CornerRadius(2); // innen = außen (18) − Abstand (16)
             _art.Clip = new RectangleGeometry(new Rect(0, 0, art, art), 10, 10);
             _art.Background = Hex(pal.ArtPlaceholder);
             _art.VerticalAlignment = VerticalAlignment.Center;

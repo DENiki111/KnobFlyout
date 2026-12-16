@@ -22,13 +22,53 @@ namespace KnobFlyout.Settings
         private readonly Action _changed;
         private readonly Action _rebuild;
         private readonly bool _compact; // schmale Spalte (Einführung)
+        private readonly HashSet<string>? _expanded; // aufgeklappte Teile (Größen); null = ohne Größen (Einführung)
 
-        public OsdDesignEditor(AppConfig cfg, Action changed, Action rebuild, bool compact = false)
+        /// <param name="expanded">Aufgeklappte Teile; mit Wert zeigt jedes Teil seine Größe zum Einstellen.</param>
+        public OsdDesignEditor(AppConfig cfg, Action changed, Action rebuild, bool compact = false, HashSet<string>? expanded = null)
         {
             _cfg = cfg;
             _changed = changed;
             _rebuild = rebuild;
             _compact = compact;
+            _expanded = expanded;
+        }
+
+        /// <summary>Größe aller Karten (Zoom): alles wächst gleichmäßig mit, das Design bleibt wie gestaltet.</summary>
+        public Border ZoomCard()
+        {
+            int zoom = _cfg.CardLayout().Zoom is int z and > 0 ? Math.Clamp(z, OsdCardLayout.ZoomMin, OsdCardLayout.ZoomMax) : 100;
+            return SettingCard("", T("Größe der Karten", "Size of the cards"), null, // Zoom
+                ResetSlider(SliderControl(OsdCardLayout.ZoomMin, OsdCardLayout.ZoomMax, zoom, "0' %'", v =>
+                {
+                    var l = _cfg.CardLayout();
+                    l.Zoom = (int)v == 100 ? 0 : (int)v;
+                    _cfg.SetCardLayout(l);
+                    _changed();
+                }, tick: 5), 100));
+        }
+
+        /// <summary>Regler für die Größe eines Teils (bzw. bei der Leiste Dicke und Länge); wirkt sofort.</summary>
+        private StackPanel SizeRows(string kind, string part, bool barStretches)
+        {
+            var body = new StackPanel();
+            void Row(string label, string key, int min, int max)
+            {
+                body.Children.Add(OptionRow(label, ResetSlider(SliderControl(min, max, _cfg.CardLayout().SizeOf(kind, key), "0' %'", v =>
+                {
+                    var l = _cfg.CardLayout();
+                    l.SetSize(kind, key, (int)v);
+                    _cfg.SetCardLayout(l);
+                    _changed();
+                }, tick: 5), 100)));
+            }
+            if (part == OsdCardLayout.Bar && barStretches)
+            {
+                Row(T("Dicke", "Thickness"), part, OsdCardLayout.SizeMin, OsdCardLayout.SizeMax);
+                Row(T("Länge", "Length"), OsdCardLayout.BarLength, OsdCardLayout.LengthMin, 100);
+            }
+            else Row(T("Größe", "Size"), part, OsdCardLayout.SizeMin, OsdCardLayout.SizeMax);
+            return body;
         }
 
         public static string KindName(string kind) => kind switch
@@ -93,7 +133,7 @@ namespace KnobFlyout.Settings
             void Render()
             {
                 list.Children.Clear();
-                var parts = OsdCard.PartKeys(_cfg, kind);
+                var parts = OsdCard.PartKeys(_cfg, kind, out bool barStretches);
                 var layout = _cfg.CardLayout();
                 var order = layout.OrderFor(kind, parts);
                 int visible = order.Count(p => layout.Shows(kind, p));
@@ -133,6 +173,14 @@ namespace KnobFlyout.Settings
                     toggle.Margin = new Thickness(10, 0, 0, 0);
                     toggle.VerticalAlignment = VerticalAlignment.Center;
                     head.Children.Add(toggle);
+                    if (_expanded != null)
+                    {
+                        // aufgeklappt: Größe des Teils (Leiste: Dicke und Länge)
+                        string id = "osd." + kind + "." + part;
+                        list.Children.Add(ExpanderCard(PartGlyph(part), PartName(kind, part), null, SizeRows(kind, part, barStretches),
+                            _expanded.Contains(id), head, open => { if (open) _expanded.Add(id); else _expanded.Remove(id); }));
+                        continue;
+                    }
                     var card = SettingCard(PartGlyph(part), PartName(kind, part), null, head);
                     if (_compact && card.Child is FrameworkElement inner) inner.Margin = new Thickness(14, 2, 14, 2); // schmale Spalte: ohne Scrollen
                     list.Children.Add(card);
@@ -149,7 +197,7 @@ namespace KnobFlyout.Settings
             try
             {
                 if (kind == OsdCardLayout.LockKey) card = OsdCard.CreateLockPreview(cfg, "CapsLock", true);
-                else if (kind == OsdCardLayout.Volume) card = OsdCard.CreateLiveVolumePreview(cfg, "spotify.exe", 64, false, out _);
+                else if (kind == OsdCardLayout.Volume) card = OsdCard.CreateLiveVolumePreview(cfg, "spotify.exe", 64, false, out _, OsdCard.SampleTarget(cfg));
                 else card = OsdCard.CreatePreview(cfg, kind);
             }
             catch (Exception ex)
@@ -202,7 +250,9 @@ namespace KnobFlyout.Settings
                 tile.MouseLeave += (_, _) => Motion.Fade(tile, CardBg);
                 tile.MouseLeftButtonUp += (_, _) =>
                 {
-                    _cfg.SetCardLayout(OsdCardLayout.FromTemplate(key));
+                    var layout = OsdCardLayout.FromTemplate(key);
+                    layout.Zoom = _cfg.CardLayout().Zoom; // die Größe der Karten bleibt
+                    _cfg.SetCardLayout(layout);
                     _changed();
                     _rebuild();
                 };

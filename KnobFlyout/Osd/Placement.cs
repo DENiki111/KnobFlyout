@@ -188,7 +188,7 @@ namespace KnobFlyout.Osd
         /// Liefert den Versatz der OSD-X gegenüber der Flyout-X (sonst 0 = linksbündig wie bisher).
         /// </summary>
         public static double CombinedOffset(AppConfig cfg, double osdWidth) =>
-            Designs.Get(cfg.OsdDesign)?.CenterCombined == true ? (MediaOsd.FlyoutWidth - osdWidth) / 2 : 0;
+            Designs.Get(cfg.OsdDesign)?.CenterCombined == true ? (MediaOsd.FlyoutWidthFor(cfg) - osdWidth) / 2 : 0;
 
         /// <summary>
         /// Bei „zusammen“: welches Element am gewählten Platz sitzt. Oben/Mitte das obere, unten das untere –
@@ -214,7 +214,7 @@ namespace KnobFlyout.Osd
         {
             var (w, h, gap) = OsdCard.Dims(cfg);
             var osdSize = new Size(w, h);
-            var mediaSize = new Size(MediaOsd.FlyoutWidth, mediaHeight);
+            var mediaSize = new Size(MediaOsd.FlyoutWidthFor(cfg), mediaHeight);
 
             Rect Place(Point p, Size s) => new(Clamp(new Rect(p, s)), s);
             double Side(Rect anchor, double height, bool wantBelow)
@@ -301,6 +301,20 @@ namespace KnobFlyout.Osd
 
         public static List<MonitorArea> FromRefs(List<ScreenRef> refs) =>
             refs.Select(r => new MonitorArea(r.Device, new Rect(r.X, r.Y, r.W, r.H), 0, 0, r.Primary)).ToList();
+
+        /// <summary>Schlüssel eines Bildschirmaufbaus fürs Positionsgedächtnis (AppConfig.LayoutMemory).</summary>
+        public static string LayoutKey(List<ScreenRef> refs) =>
+            string.Join(";", refs.OrderBy(r => r.Device, StringComparer.Ordinal)
+                .Select(r => $"{r.Device}@{Math.Round(r.X)},{Math.Round(r.Y)},{Math.Round(r.W)}x{Math.Round(r.H)}{(r.Primary ? "*" : "")}"));
+
+        /// <summary>Bildschirmaufbau fürs Protokoll: Anzahl und Arbeitsbereiche (Hauptbildschirm mit *).</summary>
+        public static string Describe(List<ScreenRef> refs) =>
+            refs.Count == 0 ? "–" : $"{refs.Count} Bildschirm(e): " + string.Join(", ",
+                refs.Select(r => $"{Math.Round(r.W)}x{Math.Round(r.H)} bei {Math.Round(r.X)},{Math.Round(r.Y)}{(r.Primary ? "*" : "")}"));
+
+        /// <summary>Liegt der Punkt (linke obere Ecke) auf einem der Bildschirme?</summary>
+        public static bool OnAnyMonitor(double x, double y, List<MonitorArea> mons) =>
+            mons.Any(m => m.Work.Contains(new Point(x, y)));
 
         public static bool SameLayout(List<ScreenRef> a, List<ScreenRef> b) =>
             a.Count == b.Count && a.All(x => b.Any(y => y.Device == x.Device

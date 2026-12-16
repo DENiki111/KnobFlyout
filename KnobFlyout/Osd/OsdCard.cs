@@ -6,6 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using KnobFlyout.Audio;
 using KnobFlyout.Config;
 using KnobFlyout.Profiles;
 
@@ -64,7 +65,8 @@ namespace KnobFlyout.Osd
         private readonly bool _modern; // modern ODER win11 (helles/dunkles Thema, Einblenden)
         private readonly bool _win11;
         private readonly double _w;
-        private readonly double _h;
+        private readonly double _h;      // Höhe des Designs (Inhalt)
+        private readonly double _fullH;  // Fensterhöhe: mit App-Pills (Ziel-App) etwas mehr
         private readonly double _darkBarW;
         private double _trackLeft, _trackW;      // Lautstärke-Leiste der älteren Designs (eigener Aufbau: eigene Zeichenfläche ab 0)
         private readonly double _targetOpacity;  // Hintergrund (win_alpha)
@@ -98,18 +100,33 @@ namespace KnobFlyout.Osd
         private static bool IsWin11(AppConfig cfg) => cfg.OsdDesign == "win11";
         private static bool IsModern(AppConfig cfg) => cfg.OsdDesign == "modern" || cfg.OsdDesign == "windows" || IsWin11(cfg);
 
-        /// <summary>Entspricht OSD._dims(): (Breite, Höhe, Abstand) je nach Design.</summary>
-        public static (double W, double H, double Gap) Dims(AppConfig cfg) =>
-            Designs.Get(cfg.OsdDesign) is { } spec ? (spec.OsdWidth, spec.OsdHeight, Gap)
-            : IsWin11(cfg) ? (Win11W, Win11H, Gap) : IsModern(cfg) ? (ModernW, CardH, Gap) : (DarkW, CardH, Gap);
+        /// <summary>Entspricht OSD._dims(): (Breite, Höhe, Abstand) der Karte auf dem Bildschirm, mit der Größe (Zoom) aus „Design anpassen“.</summary>
+        public static (double W, double H, double Gap) Dims(AppConfig cfg)
+        {
+            var (w, h) = DesignDims(cfg);
+            double zoom = cfg.CardLayout().Scale;
+            return (w * zoom, h * zoom, Gap);
+        }
 
-        private OsdCard(AppConfig cfg)
+        /// <summary>Breite und Höhe, wie das Design die Karte zeichnet (ohne Zoom).</summary>
+        private static (double W, double H) DesignDims(AppConfig cfg) =>
+            Designs.Get(cfg.OsdDesign) is { } spec ? (spec.OsdWidth, spec.OsdHeight)
+            : IsWin11(cfg) ? (Win11W, Win11H) : IsModern(cfg) ? (ModernW, CardH) : (DarkW, CardH);
+
+        private readonly double _zoom; // Größe der ganzen Karte (LayoutTransform an _shell)
+
+        /// <param name="extraH">Mehr Höhe für Teile, die per „Design anpassen“ größer sind (siehe Make).</param>
+        private OsdCard(AppConfig cfg, TargetSelection? target = null, double extraH = 0)
         {
             _cfg = cfg;
+            _target = target;
             _spec = Designs.Get(cfg.OsdDesign);
             _modern = IsModern(cfg);
             _win11 = IsWin11(cfg);
-            (_w, _h, _) = Dims(cfg);
+            (_w, _h) = DesignDims(cfg);
+            _h += extraH;
+            _zoom = cfg.CardLayout().Scale;
+            _fullH = _h + (target?.Mode == "pills" ? PillRowExtra : 0);
             _darkBarW = DarkW - 24;
             _targetOpacity = Math.Clamp(cfg.WinAlpha, 0.0, 1.0);
             _contentOpacity = Math.Clamp(cfg.OsdContentOpacity, 20, 100) / 100.0;
@@ -131,8 +148,8 @@ namespace KnobFlyout.Osd
             ShowActivated = false;
             Topmost = true;
             Focusable = false;
-            Width = _w;
-            Height = _h;
+            Width = _w * _zoom;
+            Height = _fullH * _zoom;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             // Deckkraft: cfg.WinAlpha nur für den Hintergrund, cfg.OsdContentOpacity für den Inhalt (_canvas).
@@ -146,6 +163,7 @@ namespace KnobFlyout.Osd
                 BorderThickness = new Thickness(_win11 ? 1 : 0),
                 Child = _canvas,
             };
+            if (_zoom != 1) _shell.LayoutTransform = new ScaleTransform(_zoom, _zoom); // Größe: das Design zeichnet wie immer, nur größer/kleiner
             if (_spec != null && _pal != null)
             {
                 // Form des Designs (Kapsel: Radius = halbe Höhe) statt Ecken-Einstellung; 1-px-Rand trennt vom Hintergrund.
@@ -156,22 +174,24 @@ namespace KnobFlyout.Osd
                 _shell.Child = null; // Zeichenfläche lösen, damit sie unter die Lichtkante gehängt werden kann
                 _shell.Child = _pal.WithHighlight(_canvas, _spec.OsdRadius - 1); // macOS: Lichtkante innen
                 if (IsHud) SetupHudShell(); // Gaming-HUD: abgeschrägte Fläche statt Rechteck
-                if (IsHardware) Place(HardwareParts.Screws(_w, _h, Hw), -1, -1); // Hardware: Schrauben
+                if (IsHardware) Place(HardwareParts.Screws(_w, _fullH, Hw), -1, -1); // Hardware: Schrauben
                 _shell.RenderTransformOrigin = new Point(0.5, 0.5);
                 _shell.RenderTransform = new ScaleTransform(1, 1);
                 _shell.Opacity = 0; // blendet per FadeIn() ein (sonst blitzt die Karte vor der Animation kurz auf)
             }
             SourceInitialized += OnSourceInitialized;
 
-            if (cfg.SnapEnabled || cfg.ClickToDismiss)
+            if (cfg.SnapEnabled || cfg.ClickToDismiss || target != null)
             {
                 MouseLeftButtonDown += (_, _) =>
                 {
+                    bool cycle = _target?.Mode == "click"; // Ziel-App: Klick wechselt zur nächsten App statt auszublenden
                     if (cfg.SnapEnabled)
                     {
                         double left = Left, top = Top;
                         try
                         {
+                            IsDragging = true;
                             DragMove();
                         }
                         catch
@@ -179,47 +199,75 @@ namespace KnobFlyout.Osd
                             // DragMove() wirft, wenn die Maustaste zwischenzeitlich losgelassen wurde - ignorieren.
                             return;
                         }
-                        // Kaum bewegt = einfacher Klick → ggf. ausblenden statt verschieben.
+                        finally
+                        {
+                            IsDragging = false;
+                        }
+                        // Kaum bewegt = einfacher Klick → ggf. ausblenden bzw. App wechseln statt verschieben.
                         bool moved = Math.Abs(Left - left) > 3 || Math.Abs(Top - top) > 3;
-                        if (moved || !cfg.ClickToDismiss)
+                        if (moved || (!cfg.ClickToDismiss && !cycle))
                         {
                             Dragged?.Invoke(this);
                             return;
                         }
                     }
-                    DismissRequested?.Invoke();
+                    if (cycle) TargetCycleRequested?.Invoke(+1);
+                    else if (cfg.ClickToDismiss) DismissRequested?.Invoke();
                 };
             }
+            if (target?.Mode == "wheel") MouseWheel += (_, e) => TargetCycleRequested?.Invoke(e.Delta < 0 ? +1 : -1);
         }
 
         /// <summary>Wird nach einem abgeschlossenen Drag ausgelöst (nur wenn cfg.SnapEnabled true ist).</summary>
         public event Action<OsdCard>? Dragged;
 
+        /// <summary>Die Karte wird gerade mit der Maus gezogen (OsdManager blendet dann nicht aus).</summary>
+        public bool IsDragging { get; private set; }
+
         /// <summary>Einfacher Klick auf die Karte bei cfg.ClickToDismiss: der Stapel soll sofort verschwinden.</summary>
         public event Action? DismissRequested;
 
         // ── Fabriken ──────────────────────────────────────────────────────────
-        public static OsdCard CreateVolume(AppConfig cfg, string name)
+        /// <param name="target">„Nur eine App steuern“ mit mehreren Apps: Karte zeigt die Auswahl (Klick/Mausrad mit „1/2“ bzw. App-Pills).</param>
+        /// <summary>
+        /// Karte bauen: Design zeichnet, dann der eigene Aufbau. Sind Teile so groß eingestellt, dass sie nicht in die Höhe des
+        /// Designs passen, wird die Karte mit entsprechend mehr Höhe noch einmal gebaut (Fläche, Schrauben usw. passen dann mit).
+        /// </summary>
+        private static OsdCard Make(AppConfig cfg, string kind, TargetSelection? target, Action<OsdCard> build)
         {
-            var card = new OsdCard(cfg);
-            int built = card._canvas.Children.Count;
-            if (card.IsMac) card.BuildVolumeMac();
-            else if (card.IsMaterial) card.BuildVolumeMaterial();
-            else if (card.IsHud) card.BuildVolumeHud();
-            else if (card.IsHardware) card.BuildVolumeHardware();
-            else if (card.IsKnob) card.BuildVolumeKnob();
-            else if (card._spec != null) card.BuildVolumeIsland();
-            else if (card._win11) card.BuildVolumeWin11();
-            else if (card._modern) card.BuildVolumeModern();
-            else card.BuildVolume(name);
-            card.ApplyLayout(OsdCardLayout.Volume, built);
+            double extra = 0;
+            for (int pass = 0; ; pass++)
+            {
+                var card = new OsdCard(cfg, target, extra);
+                int built = card._canvas.Children.Count;
+                build(card);
+                double missing = card.ApplyLayout(kind, built);
+                if (missing <= 0.5 || pass > 0) return card;
+                card.Close(); // nie angezeigt
+                extra = Math.Ceiling(missing);
+            }
+        }
+
+        public static OsdCard CreateVolume(AppConfig cfg, string name, TargetSelection? target = null)
+        {
+            var card = Make(cfg, OsdCardLayout.Volume, target, card =>
+            {
+                if (card.IsMac) card.BuildVolumeMac();
+                else if (card.IsMaterial) card.BuildVolumeMaterial();
+                else if (card.IsHud) card.BuildVolumeHud();
+                else if (card.IsHardware) card.BuildVolumeHardware();
+                else if (card.IsKnob) card.BuildVolumeKnob();
+                else if (card._spec != null) card.BuildVolumeIsland();
+                else if (card._win11) card.BuildVolumeWin11();
+                else if (card._modern) card.BuildVolumeModern();
+                else card.BuildVolume(name);
+            });
+            if (target?.Mode == "pills") card.BuildTargetPills();
             return card;
         }
 
-        public static OsdCard CreateProfile(AppConfig cfg)
+        public static OsdCard CreateProfile(AppConfig cfg) => Make(cfg, OsdCardLayout.Profile, null, card =>
         {
-            var card = new OsdCard(cfg);
-            int built = card._canvas.Children.Count;
             if (card.IsMac) card.BuildProfileMac();
             else if (card.IsMaterial) card.BuildProfileMaterial();
             else if (card.IsHud) card.BuildProfileHud();
@@ -229,15 +277,11 @@ namespace KnobFlyout.Osd
             else if (card._win11) card.BuildProfileWin11();
             else if (card._modern) card.BuildProfileModern();
             else card.BuildProfile();
-            card.ApplyLayout(OsdCardLayout.Profile, built);
-            return card;
-        }
+        });
 
         /// <summary>Entspricht dem Lock-Keys-Flyout von ModernFlyouts (Caps/Num/Scroll Lock).</summary>
-        public static OsdCard CreateLockKey(AppConfig cfg, string name, bool on)
+        public static OsdCard CreateLockKey(AppConfig cfg, string name, bool on) => Make(cfg, OsdCardLayout.LockKey, null, card =>
         {
-            var card = new OsdCard(cfg);
-            int built = card._canvas.Children.Count;
             if (card.IsMac) card.BuildLockKeyMac(name, on);
             else if (card.IsMaterial) card.BuildLockKeyMaterial(name, on);
             else if (card.IsHud) card.BuildLockKeyHud(name, on);
@@ -246,15 +290,51 @@ namespace KnobFlyout.Osd
             else if (card._spec != null) card.BuildLockKeyIsland(name, on);
             else if (card._modern) card.BuildLockKeyClean(name, on); // modern + Win11: schlicht wie Windows
             else card.BuildLockKey(name, on);
-            card.ApplyLayout(OsdCardLayout.LockKey, built);
-            return card;
+        });
+
+        // Aktions-Karte (Rückmeldung eigener Hotkeys): baut wie die Feststelltasten-Karte, aber mit eigenem Symbol, Text und
+        // Zustand (null = ohne An/Aus; der Teil „Zustand“ wird dann ausgeblendet, Unterzeile „Eigener Hotkey“).
+        private string? _infoName, _infoGlyph;
+        private bool? _infoState;
+
+        private string InfoName(string key) => _infoName ?? LockKeyName(_cfg, key);
+        private string InfoGlyph(bool on) => _infoGlyph ?? (on ? LockGlyph : UnlockGlyph);
+        private string InfoSub(bool on) => _infoName != null && _infoState == null ? Loc.T("Eigener Hotkey", "Custom hotkey") : on ? Loc.T("An", "On") : Loc.T("Aus", "Off");
+
+        /// <summary>Leuchtrand um die Karte (Rückmeldung eines eigenen Hotkeys), im Umriss des Designs. cover = Farbe für „Cover-Farbe“.</summary>
+        public void PlayGlow(HotkeyFeedback fb, Color? cover, bool off = false)
+        {
+            UpdateLayout();
+            var spec = _spec;
+            Func<Size, double, Geometry> shape = IsHud && spec != null
+                ? (s, inset) => HudParts.Chamfer(s.Width, s.Height, spec.Chamfer, inset)
+                : GlowRing.Rounded(_shell.CornerRadius.TopLeft);
+            GlowRing.Play(_shell, shape, GlowRing.ColorsFor(fb, cover ?? _accent.Color, off), fb.DurationMs, off && fb.OffReverse);
         }
 
-        /// <summary>Entspricht show_snap_move(): zeigt "📍 Position X/Y" beim Langdruck-Zyklen durch snap_positions.</summary>
-        public static OsdCard CreateSnapInfo(AppConfig cfg, int index, int total)
+        /// <summary>Kurze Karte für die Aktion eines eigenen Hotkeys (z. B. „Anheften“ · An) im gewählten Design.</summary>
+        public static OsdCard CreateAction(AppConfig cfg, string glyph, string text, bool? state) => Make(cfg, OsdCardLayout.LockKey, null, card =>
         {
-            var card = new OsdCard(cfg);
-            int built = card._canvas.Children.Count;
+            card._infoName = text;
+            card._infoGlyph = glyph;
+            card._infoState = state;
+            bool on = state ?? true;
+            if (card.IsMac) card.BuildLockKeyMac("", on);
+            else if (card.IsMaterial) card.BuildLockKeyMaterial("", on);
+            else if (card.IsHud) card.BuildLockKeyHud("", on);
+            else if (card.IsHardware) card.BuildLockKeyHardware("", on);
+            else if (card.IsKnob) card.BuildLockKeyKnob("", on);
+            else if (card._spec != null) card.BuildLockKeyIsland("", on);
+            else if (card._modern) card.BuildLockKeyClean("", on);
+            else card.BuildLockKey("", on);
+            if (state == null)
+                foreach (var (key, els, _) in card._parts)
+                    if (key == OsdCardLayout.State) foreach (var el in els) el.Visibility = Visibility.Collapsed;
+        });
+
+        /// <summary>Entspricht show_snap_move(): zeigt "📍 Position X/Y" beim Langdruck-Zyklen durch snap_positions.</summary>
+        public static OsdCard CreateSnapInfo(AppConfig cfg, int index, int total) => Make(cfg, OsdCardLayout.Snap, null, card =>
+        {
             if (card.IsMac) card.BuildSnapInfoMac(index, total);
             else if (card.IsMaterial) card.BuildSnapInfoMaterial(index, total);
             else if (card.IsHud) card.BuildSnapInfoHud(index, total);
@@ -264,9 +344,7 @@ namespace KnobFlyout.Osd
             else if (card._win11) card.BuildSnapInfoWin11(index, total);
             else if (card._modern) card.BuildSnapInfoModern(index, total);
             else card.BuildSnapInfo(index, total);
-            card.ApplyLayout(OsdCardLayout.Snap, built);
-            return card;
-        }
+        });
 
         /// <summary>"Testen" in den Einstellungen: Beispiel-Lautstärkekarte kurz an der Stelle at zeigen.</summary>
         public static OsdCard ShowTest(AppConfig cfg, Point at, int ms = 3000)
@@ -293,8 +371,8 @@ namespace KnobFlyout.Osd
             var card = CreateLockKey(cfg, name, on);
             var content = (FrameworkElement)card.Content;
             card.Content = null;
-            content.Width = card.Width;
-            content.Height = card.Height;
+            content.Width = card._w;       // Größe des Designs; der Zoom steckt als LayoutTransform in der Karte
+            content.Height = card._fullH;
             content.Opacity = 1;
             card.Close();
             return content;
@@ -304,35 +382,40 @@ namespace KnobFlyout.Osd
         /// Karteninhalt für die Live-Vorschau in den Einstellungen ("volume", "profile", "lockkey",
         /// "snap"): Karte mit cfg (auch ungespeichert) bauen, Inhalt herauslösen, Fenster verwerfen.
         /// </summary>
-        public static FrameworkElement CreatePreview(AppConfig cfg, string kind)
+        public static FrameworkElement CreatePreview(AppConfig cfg, string kind, TargetSelection? target = null)
         {
             OsdCard card = kind switch
             {
-                "volume" => CreateVolume(cfg, "spotify.exe"),
+                "volume" => CreateVolume(cfg, "spotify.exe", target),
                 "profile" => CreateProfile(cfg),
                 "lockkey" => CreateLockKey(cfg, "CapsLock", true),
                 _ => CreateSnapInfo(cfg, 0, 3),
             };
-            if (kind == "volume") card.UpdateVolume("spotify.exe", 64, false);
+            if (kind == "volume")
+            {
+                if (target != null) card.SetTarget(target);
+                card.UpdateVolume("spotify.exe", 64, false);
+            }
             var content = (FrameworkElement)card.Content;
             card.Content = null;
-            content.Width = card.Width;
-            content.Height = card.Height;
+            content.Width = card._w;       // Größe des Designs; der Zoom steckt als LayoutTransform in der Karte
+            content.Height = card._fullH;
             content.Opacity = 1; // Design-System: sonst noch unsichtbar (blendet erst beim Anzeigen ein)
             card.Close(); // nie angezeigt - nur aus der Fensterliste der App entfernen
             return content;
         }
 
         /// <summary>Wie CreatePreview("volume"), aber die Karte lässt sich weiter ändern (Einführung: reagiert auf den echten Knopf).</summary>
-        public static FrameworkElement CreateLiveVolumePreview(AppConfig cfg, string name, int pct, bool muted, out Action<string, int, bool> update)
+        public static FrameworkElement CreateLiveVolumePreview(AppConfig cfg, string name, int pct, bool muted, out Action<string, int, bool> update, TargetSelection? target = null)
         {
-            var card = CreateVolume(cfg, name);
+            var card = CreateVolume(cfg, name, target);
+            if (target != null) card.SetTarget(target);
             card.UpdateVolume(name, pct, muted);
             update = card.UpdateVolume;
             var content = (FrameworkElement)card.Content;
             card.Content = null;
-            content.Width = card.Width;
-            content.Height = card.Height;
+            content.Width = card._w;       // Größe des Designs; der Zoom steckt als LayoutTransform in der Karte
+            content.Height = card._fullH;
             content.Opacity = 1;
             card.Close();
             return content;
@@ -533,9 +616,9 @@ namespace KnobFlyout.Osd
         /// <summary>Feststelltasten: Schloss · Name · „AN“ (grün) / „AUS“.</summary>
         private void BuildLockKeyIsland(string name, bool on)
         {
-            string label = LockKeyName(_cfg, name);
+            string label = InfoName(name);
             var row = IslandRow(new GridLength(26), new GridLength(1, GridUnitType.Star), GridLength.Auto);
-            var icon = IslandGlyph(on ? LockGlyph : UnlockGlyph, 20, _fg);
+            var icon = IslandGlyph(InfoGlyph(on), 20, _fg);
             Cell(row, icon, 0);
             var title = IslandText(label, 16, _fg);
             title.Margin = new Thickness(12, 0, 8, 0);
@@ -591,6 +674,7 @@ namespace KnobFlyout.Osd
                 Width = 55, Height = 20, FontFamily = UiFont, FontSize = Pt(10), FontWeight = FontWeights.Bold,
                 TextAlignment = TextAlignment.Right, Foreground = UiColor.Brush(_cfg.ColorVolPct),
             };
+            System.Windows.Documents.Typography.SetNumeralAlignment(_lpct, FontNumeralAlignment.Tabular); // Ziffern gleich breit: Zahl springt beim Drehen nicht
             Place(_lpct, _w - 95, 10);
 
             _trackW = _darkBarW;
@@ -662,6 +746,7 @@ namespace KnobFlyout.Osd
                 FontFamily = UiFont, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = _fg,
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
             };
+            System.Windows.Documents.Typography.SetNumeralAlignment(_lpct, FontNumeralAlignment.Tabular); // Ziffern gleich breit: Zahl springt beim Drehen nicht
             valueHost.Children.Add(_lpct);
             Place(valueHost, _w - 48, 22);
 
@@ -674,6 +759,12 @@ namespace KnobFlyout.Osd
         }
 
         public void UpdateVolume(string name, int pct, bool muted)
+        {
+            UpdateVolumeCore(name, pct, muted);
+            ApplyTargetTag();
+        }
+
+        private void UpdateVolumeCore(string name, int pct, bool muted)
         {
             _lastVolume = (name, pct, muted);
             string clean = name.Replace(".exe", "");
@@ -775,6 +866,7 @@ namespace KnobFlyout.Osd
                 FontFamily = UiFont, FontSize = 15, Foreground = _fg,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             };
+            System.Windows.Documents.Typography.SetNumeralAlignment(_lpct, FontNumeralAlignment.Tabular); // Ziffern gleich breit: Zahl springt beim Drehen nicht
             valueHost.Children.Add(_lpct);
             Place(valueHost, _w - 48, 0);
 
@@ -905,12 +997,12 @@ namespace KnobFlyout.Osd
         // ── Feststelltasten: schlicht wie die Windows-Anzeige (Schloss + "… ist an"), modern und Win11 ──
         private void BuildLockKeyClean(string name, bool on)
         {
-            string label = LockKeyName(_cfg, name) + (on ? Loc.T(" ist an", " is on") : Loc.T(" ist aus", " is off"));
+            string label = InfoName(name) + (_infoName != null && _infoState == null ? "" : on ? Loc.T(" ist an", " is on") : Loc.T(" ist aus", " is off"));
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var icon = new TextBlock
             {
-                Text = on ? LockGlyph : UnlockGlyph, FontFamily = IconFont, FontSize = 15, Foreground = _fg,
+                Text = InfoGlyph(on), FontFamily = IconFont, FontSize = 15, Foreground = _fg,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0),
             };
             row.Children.Add(icon);
@@ -951,20 +1043,20 @@ namespace KnobFlyout.Osd
         // ── Lock-Keys-Karte (Caps/Num/Scroll Lock, ein einfaches Icon + Status) ─
         private void BuildLockKey(string name, bool on)
         {
-            string icon = name switch { "CapsLock" => "⇪", "NumLock" => "🔢", _ => "⤓" };
-            string label = LockKeyName(_cfg, name);
-            string stateColor = on ? "#4ade80" : "#f87171";
+            string icon = _infoGlyph ?? name switch { "CapsLock" => "⇪", "NumLock" => "🔢", _ => "⤓" };
+            string label = InfoName(name);
+            string stateColor = _infoName != null && _infoState == null ? _cfg.ColorBarHi : on ? "#4ade80" : "#f87171";
 
             var iconText = new TextBlock
             {
-                Text = icon, FontFamily = UiFont, FontSize = Pt(18),
+                Text = icon, FontFamily = _infoGlyph != null ? IconFont : UiFont, FontSize = _infoGlyph != null ? Pt(15) : Pt(18),
                 Foreground = _modern ? _fg : UiColor.Brush("#aaaadd"),
             };
             Place(iconText, 14, 10);
 
             var title = new TextBlock
             {
-                Text = $"{label} {(on ? Loc.T("AN", "ON") : Loc.T("AUS", "OFF"))}", FontFamily = UiFont, FontSize = Pt(12), FontWeight = FontWeights.Bold,
+                Text = _infoName != null && _infoState == null ? label : $"{label} {(on ? Loc.T("AN", "ON") : Loc.T("AUS", "OFF"))}", FontFamily = UiFont, FontSize = Pt(12), FontWeight = FontWeights.Bold,
                 Foreground = UiColor.Brush(stateColor),
             };
             Place(title, 46, 14);
@@ -1031,7 +1123,7 @@ namespace KnobFlyout.Osd
             var hwnd = new WindowInteropHelper(this).Handle;
             int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
             ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-            if (!_cfg.SnapEnabled && !_cfg.ClickToDismiss) ex |= WS_EX_TRANSPARENT; // verschiebbar/wegklickbar → muss Maus-Events empfangen
+            if (!_cfg.SnapEnabled && !_cfg.ClickToDismiss && _target == null) ex |= WS_EX_TRANSPARENT; // verschiebbar/wegklickbar/Ziel-App wählbar → muss Maus-Events empfangen
             SetWindowLong(hwnd, GWL_EXSTYLE, ex);
         }
 

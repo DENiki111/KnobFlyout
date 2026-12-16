@@ -106,11 +106,11 @@ namespace KnobFlyout.Osd
         private void BuildLockKeyKnob(string name, bool on)
         {
             var pal = _pal!;
-            string label = LockKeyName(_cfg, name);
+            string label = InfoName(name);
             var row = KnobRow(GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
-            var icon = KnobIcon(on ? LockGlyph : UnlockGlyph);
+            var icon = KnobIcon(InfoGlyph(on));
             Cell(row, icon, 0);
-            var title = KnobTitle(KnobText(label, 15, _fg, FontWeights.SemiBold), on ? Loc.T("An", "On") : Loc.T("Aus", "Off"));
+            var title = KnobTitle(KnobText(label, 15, _fg, FontWeights.SemiBold), InfoSub(on));
             Cell(row, title, 1);
             var state = new Ellipse
             {

@@ -25,7 +25,10 @@ namespace KnobFlyout.Osd
         private void PartMade(string key, Func<FrameworkElement> make, params FrameworkElement[] els) => _parts.Add((key, els, make));
 
         /// <summary>Teile, die das Design für diese Karte hat, in seiner Reihenfolge (für „Design anpassen“).</summary>
-        public static List<string> PartKeys(AppConfig cfg, string kind)
+        public static List<string> PartKeys(AppConfig cfg, string kind) => PartKeys(cfg, kind, out _);
+
+        /// <param name="barStretches">Die Leiste dehnt sich über die Breite (dann lässt sich ihre Länge einstellen); Drehknöpfe nicht.</param>
+        public static List<string> PartKeys(AppConfig cfg, string kind, out bool barStretches)
         {
             var card = kind switch
             {
@@ -35,16 +38,24 @@ namespace KnobFlyout.Osd
                 _ => CreateSnapInfo(cfg, 0, 3),
             };
             var keys = card._parts.Select(p => p.Key).ToList();
+            barStretches = card._stretchBar;
             card.Close(); // nie angezeigt
             return keys;
         }
 
-        /// <summary>Nach dem Bauen: bei eigenem Aufbau alles, was das Design ab Index built gezeichnet hat, durch eine Zeile der Teile ersetzen.</summary>
-        private void ApplyLayout(string kind, int built)
+        /// <summary>Teile der Karte mit eigener Größe nicht enger als hier an den oberen und unteren Rand.</summary>
+        private const double SizedPad = 8;
+
+        /// <summary>
+        /// Nach dem Bauen: bei eigenem Aufbau alles, was das Design ab Index built gezeichnet hat, durch eine Zeile der Teile ersetzen.
+        /// Teile mit eigener Größe werden skaliert (die Leiste: Dicke, Länge über die Breite). Liefert, wie viel Höhe der Karte
+        /// dafür fehlt (0 = passt); Make baut die Karte dann mit dieser Höhe neu.
+        /// </summary>
+        private double ApplyLayout(string kind, int built)
         {
             var keys = _parts.Select(p => p.Key).ToList();
             var layout = _cfg.CardLayout();
-            if (keys.Count == 0 || layout.IsDefault(kind, keys)) return;
+            if (keys.Count == 0 || layout.IsDefault(kind, keys)) return 0;
 
             var shown = new List<(string Key, FrameworkElement El)>();
             foreach (var key in layout.OrderFor(kind, keys))
@@ -61,6 +72,7 @@ namespace KnobFlyout.Osd
             if (IsMac && kind == OsdCardLayout.Volume && _glyph != null) _glyph.Foreground = _fg; // steht nicht mehr auf der Füllung
 
             string? align = layout.Align; // ganze Karte links/mittig/rechts: nichts füllt, die Leiste bekommt eine feste Breite
+            int barLength = _stretchBar ? layout.SizeOf(kind, OsdCardLayout.BarLength) : 100; // Länge der Leiste, 100 = füllt den Platz
             bool barStretches = align == null && _stretchBar && shown.Any(s => s.Key == OsdCardLayout.Bar);
             string? stretch = kind == OsdCardLayout.Volume && barStretches ? OsdCardLayout.Bar
                 : align == null && shown.Any(s => s.Key == OsdCardLayout.Name) ? OsdCardLayout.Name
@@ -70,12 +82,21 @@ namespace KnobFlyout.Osd
             double h = _h - 2 * border;
             var (padLeft, padRight) = CustomPad();
             double width = _w - 2 * border - padLeft - padRight;
-            var row = new Grid { Width = width, Height = h };
+            var row = new Grid { Width = width };
             if (lead) row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // ohne füllendes Teil: Platz davor bzw. danach
+            bool sized = false;
+            // Profil-Symbole („Eigenes“, 6 × 30 px) stehen wie im Design in einer zweiten Zeile, sonst bliebe der Leiste kaum Platz
+            var below = shown.FirstOrDefault(s => s.Key == OsdCardLayout.Profiles && shown.Count > 1);
+            if (below.El != null) shown.Remove(below);
             for (int i = 0; i < shown.Count; i++)
             {
                 var (key, el) = shown[i];
                 bool fill = key == stretch;
+                double scale = layout.SizeOf(kind, key) / 100.0; // eigene Größe; bei der Leiste die Dicke
+                // Dicke der Lautstärke-Leiste: bei Reglern mit rundem Griff bzw. Knopf gleichmäßig (bleibt rund), bei Segmenten,
+                // Kapseln und der M3-Leiste nur in der Höhe (sonst würde die Leiste kürzer und die Segmente zu Strichen)
+                bool onlyHeight = key == OsdCardLayout.Bar && kind == OsdCardLayout.Volume && !(IsMac || IsKnob || IsHardware || _modern);
+                double scaleX = onlyHeight ? 1 : scale;
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
                 el.Margin = new Thickness(i == 0 ? 0 : CustomGap, 0, 0, 0);
                 el.VerticalAlignment = VerticalAlignment.Center;
@@ -84,14 +105,65 @@ namespace KnobFlyout.Osd
                 {
                     el.Width = double.NaN;
                     el.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    // kürzere Leiste: höchstens so lang (Anteil der Kartenbreite), mittig im freien Platz; fehlt Platz, gibt sie nach
+                    if (key == OsdCardLayout.Bar && barLength < 100) el.MaxWidth = width * barLength / 100.0 / scaleX;
                 }
-                else if (key == OsdCardLayout.Name) el.MaxWidth = width * 0.45; // sonst bliebe für die Leiste nichts
-                else if (key == OsdCardLayout.Bar && align != null && _stretchBar) el.Width = width * 0.38;
+                else if (key == OsdCardLayout.Name) el.MaxWidth = width * 0.45 / scale; // sonst bliebe für die Leiste nichts
+                else if (key == OsdCardLayout.Bar && _stretchBar && align != null)
+                    el.Width = width * (barLength < 100 ? barLength / 100.0 : 0.38) / scaleX; // feste Länge; die Skalierung macht sie sonst länger
+                if (scale != 1)
+                {
+                    el.LayoutTransform = new ScaleTransform(scaleX, scale); // sonst gleichmäßig: Griffe und Symbole bleiben rund
+                    sized = true;
+                }
                 Grid.SetColumn(el, row.ColumnDefinitions.Count - 1);
                 row.Children.Add(el);
             }
             if (trail) row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            if (below.El is { } second)
+            {
+                row.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                double s2 = layout.SizeOf(kind, below.Key) / 100.0;
+                if (s2 != 1)
+                {
+                    second.LayoutTransform = new ScaleTransform(s2, s2);
+                    sized = true;
+                }
+                second.Margin = new Thickness(0, 2, 0, 6);
+                second.HorizontalAlignment = HorizontalAlignment.Left;
+                Grid.SetRow(second, 1);
+                Grid.SetColumnSpan(second, Math.Max(1, row.ColumnDefinitions.Count));
+                row.Children.Add(second);
+            }
+
+            // Größere Teile brauchen mehr Höhe als das Design hat: melden, Make baut die Karte höher
+            double missing = 0;
+            if (sized)
+            {
+                // Name nicht breiter als der Platz neben den (größeren) übrigen Teilen, sonst ragt die Zahl aus der Karte
+                var name = shown.FirstOrDefault(s => s.Key == OsdCardLayout.Name).El;
+                if (name != null && stretch != OsdCardLayout.Name)
+                {
+                    double others = 0;
+                    foreach (var (key, el) in shown)
+                    {
+                        if (key == OsdCardLayout.Name || key == stretch) continue;
+                        el.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                        others += el.DesiredSize.Width; // samt Abstand und Skalierung
+                    }
+                    // der Leiste bleibt ein gutes Stück (höchstens ihre eingestellte Länge), sonst wenigstens etwas Platz
+                    double keep = stretch == OsdCardLayout.Bar ? Math.Min(width * 0.3, width * barLength / 100.0) : stretch != null ? 40 : 0;
+                    double room = width - others - keep - name.Margin.Left;
+                    name.MaxWidth = Math.Max(24, Math.Min(width * 0.45, room)) / (layout.SizeOf(kind, OsdCardLayout.Name) / 100.0);
+                    if (name is TextBlock text) text.TextTrimming = TextTrimming.CharacterEllipsis;
+                }
+                row.Measure(new Size(width, double.PositiveInfinity));
+                missing = Math.Max(0, row.DesiredSize.Height + 2 * SizedPad - h);
+            }
+            row.Height = h;
             Place(row, padLeft, 0);
+            return missing;
         }
 
         /// <summary>Innenabstand links/rechts wie im jeweiligen Design.</summary>

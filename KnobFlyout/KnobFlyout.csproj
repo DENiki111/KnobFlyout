@@ -13,7 +13,7 @@
     <AssemblyTitle>KnobFlyout</AssemblyTitle>
     <Product>KnobFlyout</Product>
     <Company>KnobFlyout</Company>
-    <Version>1.6.1</Version>
+    <Version>1.7.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Platforms>AnyCPU;x64</Platforms>
@@ -21,6 +21,11 @@
     <!-- Release-Builds enthalten keinen lokalen Pfad des Build-Rechners -->
     <PathMap Condition="'$(Configuration)'=='Release'">$(MSBuildProjectDirectory)=KnobFlyout</PathMap>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Testprogramm für gerenderte Entwürfe und Prüfungen (nur lokal gebaut) -->
+    <InternalsVisibleTo Include="kfdraft" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.0.0" />

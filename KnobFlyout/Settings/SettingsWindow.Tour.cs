@@ -1,6 +1,5 @@
 ﻿using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -22,9 +21,14 @@ namespace KnobFlyout.Settings
 
         private List<TourStep>? _tour;
         private int _tourIndex;
-        private Popup? _tourBubble;
+        private Canvas? _tourLayer;             // Ebene über dem ganzen Fenster für die Sprechblase
+        private FrameworkElement? _tourBubble;  // Sprechblase des offenen Schritts
         private TourHighlight? _tourHighlight;
         private Button? _saveButton;
+        private EventHandler? _tourSettle;      // wartet, bis die Karte still steht
+        private FrameworkElement? _tourTarget;  // Karte des offenen Schritts
+        private FrameworkElement? _tourCard;    // Karte des Schritts schon während die Seite noch hereingleitet (Klicks darauf beenden die Tour nicht)
+        private bool _tourAbove;                // Blase über der Karte (Speichern-Knopf)
 
         private List<TourStep> TourSteps() => new()
         {
@@ -70,10 +74,43 @@ namespace KnobFlyout.Settings
             EndTour();
             _tour = TourSteps();
             _tourIndex = 0;
+            // Sprechblase liegt im Fenster selbst (kein Popup): ein Popup ist ein eigenes Fenster, das beim Öffnen kurz an der
+            // alten Stelle steht und beim Scrollen nicht mitläuft. So greifen auch die Theme-Stile der Knöpfe.
+            if (Content is Grid root)
+            {
+                _tourLayer = new Canvas();
+                Grid.SetColumnSpan(_tourLayer, Math.Max(1, root.ColumnDefinitions.Count));
+                Grid.SetRowSpan(_tourLayer, Math.Max(1, root.RowDefinitions.Count));
+                Panel.SetZIndex(_tourLayer, 1000);
+                root.Children.Add(_tourLayer);
+            }
             PreviewKeyDown += TourKeyDown;
-            LocationChanged += TourReposition;
-            SizeChanged += TourReposition;
+            PreviewMouseDown += TourMouseDown;
+            LayoutUpdated += TourFollow;
+            if (_pageScroll != null) _pageScroll.ScrollChanged += TourFollow;
             ShowTourStep();
+        }
+
+        /// <summary>
+        /// Klick woanders beendet die Tour (wie eine Hinweisblase). Erlaubt: die Sprechblase selbst und die gerade erklärte Karte
+        /// (die darf man ausprobieren). Der Klick wirkt danach ganz normal (z. B. Seite wechseln).
+        /// </summary>
+        private void TourMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (_tour == null || e.OriginalSource is not DependencyObject hit) return;
+            if (IsInside(hit, _tourLayer) || IsInside(hit, _tourTarget ?? _tourCard)) return;
+            EndTour();
+        }
+
+        private static bool IsInside(DependencyObject? d, DependencyObject? root)
+        {
+            if (root == null) return false;
+            while (d != null)
+            {
+                if (ReferenceEquals(d, root)) return true;
+                d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            }
+            return false;
         }
 
         private void TourKeyDown(object sender, KeyEventArgs e)
@@ -83,27 +120,103 @@ namespace KnobFlyout.Settings
             EndTour();
         }
 
-        private void TourReposition(object? sender, EventArgs e)
+        /// <summary>
+        /// Blase bleibt an der Karte, wenn die Seite scrollt, das Fenster die Größe ändert oder sich darüber etwas verschiebt.
+        /// Ist die Karte aus dem sichtbaren Bereich gescrollt, verschwindet die Blase, bis sie wieder zu sehen ist.
+        /// </summary>
+        private void TourFollow(object? sender, EventArgs e)
         {
-            if (_tourBubble is not { IsOpen: true }) return;
-            _tourBubble.HorizontalOffset += 0.01; // Popup folgt dem Fenster nicht von selbst
-            _tourBubble.HorizontalOffset -= 0.01;
+            if (_tourBubble == null || _tourTarget == null || _tourSettle != null || PresentationSource.FromVisual(_tourTarget) == null) return;
+            var vis = TourTargetVisible(_tourTarget) ? Visibility.Visible : Visibility.Collapsed;
+            if (_tourBubble.Visibility != vis) _tourBubble.Visibility = vis;
+            if (vis == Visibility.Visible) PositionTourBubble();
+        }
+
+        /// <summary>Karte im sichtbaren Teil der Seite (Speichern-Knopf und Karten außerhalb der Seite gelten immer als sichtbar).</summary>
+        private bool TourTargetVisible(FrameworkElement target)
+        {
+            if (_pageScroll == null || !_pageScroll.IsAncestorOf(target)) return true;
+            var r = target.TransformToAncestor(_pageScroll).TransformBounds(new Rect(target.RenderSize));
+            return r.Bottom > 8 && r.Top < _pageScroll.ViewportHeight - 8;
+        }
+
+        /// <summary>
+        /// Blase unter die Karte (Speichern-Knopf: darüber, rechtsbündig), immer ganz im Fenster: unten kein Platz → über der Karte.
+        /// Setzt die Lage nur, wenn sie sich geändert hat (sonst liefe jedes Layout erneut hierher).
+        /// </summary>
+        private void PositionTourBubble()
+        {
+            if (_tourBubble == null || _tourLayer == null || _tourTarget == null) return;
+            Rect r;
+            try { r = _tourTarget.TransformToVisual(_tourLayer).TransformBounds(new Rect(_tourTarget.RenderSize)); }
+            catch (InvalidOperationException) { return; }
+            _tourBubble.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double w = _tourBubble.DesiredSize.Width, h = _tourBubble.DesiredSize.Height;
+            double W = _tourLayer.ActualWidth, H = _tourLayer.ActualHeight;
+            const double Gap = 10, Edge = 8;
+            double x = _tourAbove ? r.Right - w : r.Left;
+            double y = _tourAbove ? r.Top - Gap - h : r.Bottom + Gap;
+            if (!_tourAbove && y + h > H - Edge && r.Top - Gap - h >= Edge) y = r.Top - Gap - h;
+            x = Math.Max(Edge, Math.Min(x, W - w - Edge));
+            y = Math.Max(Edge, Math.Min(y, H - h - Edge));
+            if (!(Math.Abs(Canvas.GetLeft(_tourBubble) - x) < 0.5)) Canvas.SetLeft(_tourBubble, x);
+            if (!(Math.Abs(Canvas.GetTop(_tourBubble) - y) < 0.5)) Canvas.SetTop(_tourBubble, y);
+        }
+
+        /// <summary>Blase und Rahmen sofort weg (beim Schrittwechsel, damit nichts kurz an der alten Stelle steht).</summary>
+        private void HideTourBubble()
+        {
+            StopTourSettle();
+            _tourLayer?.Children.Clear();
+            _tourBubble = null;
+            _tourTarget = null;
+            RemoveTourHighlight();
+        }
+
+        private void StopTourSettle()
+        {
+            if (_tourSettle == null) return;
+            CompositionTarget.Rendering -= _tourSettle;
+            _tourSettle = null;
+        }
+
+        /// <summary>
+        /// Erst ausrichten, wenn die Karte still steht: Eine neue Seite gleitet herein, BringIntoView scrollt – Rahmen und Blase
+        /// würden sonst an der Stelle vom Anfang der Bewegung hängen bleiben.
+        /// </summary>
+        private void WhenTourTargetSettled(FrameworkElement target, Action place)
+        {
+            StopTourSettle();
+            Point? last = null;
+            int still = 0;
+            var started = DateTime.UtcNow;
+            _tourSettle = (_, _) =>
+            {
+                if (_tour == null || PresentationSource.FromVisual(target) == null) { StopTourSettle(); return; }
+                Point p;
+                try { p = target.TranslatePoint(new Point(), this); }
+                catch (InvalidOperationException) { StopTourSettle(); return; }
+                still = last is { } l && (p - l).Length < 0.01 ? still + 1 : 0;
+                last = p;
+                if (still < 2 && (DateTime.UtcNow - started).TotalMilliseconds < 800) return;
+                StopTourSettle();
+                place();
+            };
+            CompositionTarget.Rendering += _tourSettle;
         }
 
         private void EndTour()
         {
-            if (_tourBubble != null)
-            {
-                _tourBubble.IsOpen = false;
-                if (_tourBubble.Parent is Panel p) p.Children.Remove(_tourBubble);
-            }
-            _tourBubble = null;
-            RemoveTourHighlight();
+            HideTourBubble();
+            if (_tourLayer?.Parent is Panel p) p.Children.Remove(_tourLayer);
+            _tourLayer = null;
             if (_tour == null) return;
             _tour = null;
+            _tourCard = null;
             PreviewKeyDown -= TourKeyDown;
-            LocationChanged -= TourReposition;
-            SizeChanged -= TourReposition;
+            PreviewMouseDown -= TourMouseDown;
+            LayoutUpdated -= TourFollow;
+            if (_pageScroll != null) _pageScroll.ScrollChanged -= TourFollow;
         }
 
         private void RemoveTourHighlight()
@@ -119,9 +232,21 @@ namespace KnobFlyout.Settings
             if (target == "#save") return _saveButton;
             if (_pageScroll?.Content is not Panel page) return null;
             var names = target.Split('|');
-            foreach (UIElement child in page.Children)
-                if (child is FrameworkElement card && Descendants(card).OfType<TextBlock>().Any(t => names.Contains(t.Text))) return card;
+            foreach (var (child, tabs, tab) in PageTabs.Items(page))
+                if (child is FrameworkElement card && (LogicalTexts(card).Any(names.Contains) || Descendants(card).OfType<TextBlock>().Any(t => names.Contains(t.Text))))
+                {
+                    if (tabs != null && tabs.Selected != tab) { tabs.Select(tab, animate: false); UpdateLayout(); } // Karte steht in einem anderen Reiter
+                    return card;
+                }
             return null;
+        }
+
+        /// <summary>Texte über den logischen Baum (auch in Reitern, die noch nie angezeigt wurden).</summary>
+        private static IEnumerable<string> LogicalTexts(DependencyObject root)
+        {
+            if (root is TextBlock tb) yield return tb.Text;
+            foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+                foreach (var t in LogicalTexts(child)) yield return t;
         }
 
         private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
@@ -138,6 +263,7 @@ namespace KnobFlyout.Settings
         private void ShowTourStep()
         {
             if (_tour == null) return;
+            HideTourBubble();
             var step = _tour[_tourIndex];
             if (step.Page.Length > 0 && !IsPageShown(step.Page))
             {
@@ -163,8 +289,9 @@ namespace KnobFlyout.Settings
                 else EndTour();
                 return;
             }
+            _tourCard = target;
             target.BringIntoView();
-            Dispatcher.BeginInvoke(new Action(() => PlaceTourBubble(target, step)), System.Windows.Threading.DispatcherPriority.Loaded);
+            WhenTourTargetSettled(target, () => PlaceTourBubble(target, step));
         }
 
         private void PlaceTourBubble(FrameworkElement target, TourStep step)
@@ -225,19 +352,14 @@ namespace KnobFlyout.Settings
                 Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Opacity = 0.35 },
             };
 
-            if (_tourBubble == null)
-            {
-                // im Fensterbaum, damit die Theme-Stile der Knöpfe greifen
-                _tourBubble = new Popup { AllowsTransparency = true, StaysOpen = true, Placement = PlacementMode.Bottom };
-                if (Content is Panel root) root.Children.Add(_tourBubble);
-            }
-            _tourBubble.IsOpen = false;
-            _tourBubble.Child = new Border { Padding = new Thickness(8), Child = card };
-            _tourBubble.PlacementTarget = target;
-            // Speichern-Knopf unten rechts: Blase darüber, rechtsbündig
-            _tourBubble.Placement = step.Target == "#save" ? PlacementMode.Top : PlacementMode.Bottom;
-            _tourBubble.HorizontalOffset = step.Target == "#save" ? target.ActualWidth - 316 : 0;
-            _tourBubble.IsOpen = true;
+            _tourLayer?.Children.Clear();
+            _tourBubble = card;
+            _tourTarget = target;
+            _tourAbove = step.Target == "#save"; // Speichern-Knopf unten rechts: Blase darüber, rechtsbündig
+            _tourLayer?.Children.Add(card);
+            PositionTourBubble();
+            if (Motion.Enabled) // weich einblenden, die Stelle steht schon fest
+                card.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
             next.Focus();
         }
 

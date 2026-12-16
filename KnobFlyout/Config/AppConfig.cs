@@ -9,6 +9,8 @@ namespace KnobFlyout.Config
     /// </summary>
     public class SnapPosition
     {
+        /// <summary>Feste Kennung (Positionsgedächtnis je Bildschirmaufbau, Protokoll); ältere Punkte bekommen sie beim Laden.</summary>
+        [JsonPropertyName("id")] public string Id { get; set; } = "";
         [JsonPropertyName("x")] public int X { get; set; }
         [JsonPropertyName("y")] public int Y { get; set; }
         [JsonPropertyName("media_x")] public int? MediaX { get; set; }
@@ -18,6 +20,18 @@ namespace KnobFlyout.Config
         [JsonPropertyName("osd_device"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OsdDevice { get; set; }
         [JsonPropertyName("media_tile"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MediaTile { get; set; }
         [JsonPropertyName("media_device"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MediaDevice { get; set; }
+    }
+
+    /// <summary>
+    /// Positionen je Bildschirmaufbau (Schlüssel = Placement.LayoutKey): wie sie beim Verlassen des Aufbaus waren (Left) und wie
+    /// sie beim Betreten umgerechnet wurden (Entered). Kehrt der Aufbau zurück (Vollbild-Spiel beendet, Monitor wieder da), gelten
+    /// unveränderte Positionen wieder genau wie vorher, statt ein zweites Mal ungenau umgerechnet zu werden.
+    /// </summary>
+    public class LayoutMemory
+    {
+        [JsonPropertyName("left")] public Dictionary<string, int[]> Left { get; set; } = new();
+        [JsonPropertyName("entered")] public Dictionary<string, int[]> Entered { get; set; } = new();
+        [JsonPropertyName("at")] public DateTime At { get; set; }
     }
 
     /// <summary>Gespeicherter Arbeitsbereich eines Bildschirms (WPF-Einheiten), um Auflösungswechsel zu erkennen.</summary>
@@ -42,6 +56,28 @@ namespace KnobFlyout.Config
         [JsonPropertyName("mode")] public string Mode { get; set; } = "active";
         [JsonPropertyName("step")] public int Step { get; set; } = 2;
         [JsonPropertyName("step_spotify")] public int StepSpotify { get; set; } = 4;
+        /// <summary>Maus-Modus an: Mausrad über dem Fenster einer App mit Ton regelt deren Lautstärke (umschalten per mouse_mode_hotkey/Tray).</summary>
+        [JsonPropertyName("mouse_mode")] public bool MouseMode { get; set; } = false;
+        [JsonPropertyName("mouse_mode_hotkey")] public string MouseModeHotkey { get; set; } = "";
+        /// <summary>Tray-Menü: alle KnobFlyout-Hotkeys an/aus (der Knopf regelt immer).</summary>
+        [JsonPropertyName("hotkeys_enabled")] public bool HotkeysEnabled { get; set; } = true;
+        /// <summary>Tray-Menü: einzeln abgeschaltete Hotkey-Gruppen (Input.HotkeyGroups).</summary>
+        [JsonPropertyName("hotkeys_off")] public List<string> HotkeysOff { get; set; } = new();
+        /// <summary>Einträge des Tray-Menüs (Input.HotkeyGroups.Tray*, „hk_“ + Gruppe); null = Standard.</summary>
+        [JsonPropertyName("tray_items")] public List<string>? TrayItems { get; set; }
+        public List<string> TrayItemsOrDefault() => TrayItems ?? Input.HotkeyGroups.DefaultTrayItems();
+
+        /// <summary>Schrittweite je App (Prozessname wie „game.exe“ → Prozentpunkte je Klick); fehlt = step bzw. step_spotify.</summary>
+        [JsonPropertyName("app_steps")] public Dictionary<string, int> AppSteps { get; set; } = new();
+
+        /// <summary>Schrittweite für diese App: eigene, sonst Spotify-Schrittweite bei Spotify, sonst die allgemeine.</summary>
+        public int StepFor(string processName)
+        {
+            string name = processName.ToLowerInvariant();
+            if (!name.EndsWith(".exe")) name += ".exe";
+            if (AppSteps.TryGetValue(name, out int own) && own > 0) return Math.Clamp(own, 1, 50);
+            return name.Contains("spotify") ? StepSpotify : Step;
+        }
         [JsonPropertyName("osd")] public bool Osd { get; set; } = true;
         [JsonPropertyName("osd_duration")] public int OsdDuration { get; set; } = 2500;
         /// <summary>OSD für Feststell-, Num- und Rollen-Taste anzeigen.</summary>
@@ -102,6 +138,26 @@ namespace KnobFlyout.Config
         /// <summary>"active" = nur spielende Apps | "assigned" = alle zugewiesenen Apps des Profils.</summary>
         [JsonPropertyName("profile_mode")] public string ProfileMode { get; set; } = "active";
         [JsonPropertyName("skip_empty_profiles")] public bool SkipEmptyProfiles { get; set; } = false;
+
+        /// <summary>Automatisch wechseln: Spielt eine zugewiesene App neu los, wird ihr Profil aktiv (die zuletzt gestartete gewinnt, danach bleibt es).</summary>
+        [JsonPropertyName("auto_profile")] public bool AutoProfile { get; set; } = false;
+        /// <summary>"sound" = jeder hörbare Ton (Pegel der Audio-Session) | "media" = nur Medien-Wiedergabe (Windows-Media-Sessions).</summary>
+        [JsonPropertyName("auto_profile_source")] public string AutoProfileSource { get; set; } = "sound";
+        /// <summary>Profil-OSD beim automatischen Wechsel zeigen.</summary>
+        [JsonPropertyName("auto_profile_osd")] public bool AutoProfileOsd { get; set; } = true;
+        /// <summary>Auslöser „priority“ (Medien-Priorität): so lange pausiert gilt eine Medienquelle als inaktiv, dann wechselt es zum Spiel (Sekunden).</summary>
+        [JsonPropertyName("auto_profile_inactive_s")] public int AutoProfileInactiveSeconds { get; set; } = 10;
+        /// <summary>Auslöser „priority“: spielt die Medienquelle wieder, zurück zu ihrem Profil (sonst erst, wenn kein Spiel mehr läuft).</summary>
+        [JsonPropertyName("auto_profile_return")] public bool AutoProfileReturn { get; set; } = true;
+
+        /// <summary>Nur eine App steuern: Spielen mehrere Apps des aktiven Profils, gehen Knopf, Flyout, Skip und Play/Pause nur an die gewählte (Ziel-App).</summary>
+        [JsonPropertyName("target_app")] public bool TargetApp { get; set; } = false;
+        /// <summary>"new" = eine neu startende App wird Ziel | "keep" = die Auswahl bleibt.</summary>
+        [JsonPropertyName("target_app_new")] public string TargetAppNew { get; set; } = "new";
+        /// <summary>Auswahl im Lautstärke-OSD: "click" = Klick wechselt (mit „1/2“) | "pills" = App-Pills | "wheel" = Mausrad.</summary>
+        [JsonPropertyName("target_app_osd")] public string TargetAppOsd { get; set; } = "click";
+        /// <summary>Hotkey: nächste App als Ziel (leer = keiner).</summary>
+        [JsonPropertyName("target_app_hotkey")] public string TargetAppHotkey { get; set; } = "";
 
         /// <summary>Farbschema für Einstellungen, moderne OSD-Karten und Media-Flyout: "system" | "light" | "dark".</summary>
         [JsonPropertyName("theme")] public string Theme { get; set; } = "system";
@@ -250,7 +306,8 @@ namespace KnobFlyout.Config
 
         /// <summary>
         /// Einträge im "…"-Menü des Media-Flyouts (Reihenfolge egal): "shuffle", "repeat", "switch_source",
-        /// "keep", "bridge", "skip_hotkeys", "skip_playing", "pin", "save_position", "next_position", "reset_position", "settings", "close".
+        /// "keep", "bridge", "skip_hotkeys", "skip_playing", "pin", "save_position", "next_position", "reset_position", "settings", "close",
+        /// dazu die Einstellungen aus MoreMenuSettingKeys.
         /// </summary>
         [JsonPropertyName("media_more_items")] public List<string> MediaMoreItems { get; set; } = new() { "shuffle", "repeat", "keep" };
 
@@ -263,8 +320,17 @@ namespace KnobFlyout.Config
         /// <summary>„Skip nur bei Wiedergabe“ wurde einmalig ins „…“-Menü aufgenommen.</summary>
         [JsonPropertyName("media_more_skip_playing_added")] public bool MediaMoreSkipPlayingAdded { get; set; }
 
+        /// <summary>Einstellungen im „…“-Menü (Browser-Videos einzeln, Quelle wechseln, Höchstens, Skip-Weite, Skip-Hotkey halten,
+        /// Tempo beim Vorspulen, Anzeigedauer, Mit der Maus verschieben) wurden einmalig aufgenommen.</summary>
+        [JsonPropertyName("media_more_settings_added")] public bool MediaMoreSettingsAdded { get; set; }
+
+        /// <summary>Diese Einstellungen stehen von sich aus im „…“-Menü (MediaMoreSettingsAdded).</summary>
+        public static readonly string[] MoreMenuSettingKeys = { "sources_tabs", "switch_mode", "sources_max", "skip_seconds", "skip_hold", "ff_speed", "duration", "snap" };
+
         /// <summary>Rechtsklick aufs Media-Flyout öffnet das „…“-Menü an der Maus.</summary>
         [JsonPropertyName("media_right_click_menu")] public bool MediaRightClickMenu { get; set; } = false;
+        /// <summary>„…“-/Rechtsklick-Menü des Flyouts schließt, wenn die Maus so lange nicht darüber ist (ms, 0 = nie).</summary>
+        [JsonPropertyName("media_menu_autohide_ms")] public int MediaMenuAutoHideMs { get; set; } = 5000;
 
         /// <summary>Lite-Modus: Der Knopf regelt nur die Windows-Lautstärke (KnobFlyout-OSD nach osd_enabled), dazu das Media-Flyout; keine Profile.</summary>
         [JsonPropertyName("lite_mode")] public bool LiteMode { get; set; } = false;
@@ -300,6 +366,13 @@ namespace KnobFlyout.Config
         /// <summary>Skip-Weite, auf 1–600 s begrenzt (falls in der config.json von Hand Unsinn steht).</summary>
         public int SkipSeconds() => Math.Clamp(MediaSkipSeconds, 1, 600);
 
+        /// <summary>Skip-Hotkey gedrückt halten: "once" (ein Sprung je Druck) | "repeat" (weiter skippen) | "ff" (vor: vorspulen über die Browser-Erweiterung; zurück und wo das nicht geht: weiter skippen).</summary>
+        [JsonPropertyName("media_skip_hold")] public string MediaSkipHold { get; set; } = "once";
+        /// <summary>Tempo beim Vorspulen: 2, 4 oder 8.</summary>
+        [JsonPropertyName("media_skip_ff_speed")] public int MediaSkipFfSpeed { get; set; } = 2;
+        /// <summary>„Skip vor“ gehalten bei einem Livestream: hinter Live zu Live springen, schon auf Live vorspulen im Tempo media_skip_ff_speed (Browser-Erweiterung ab 1.3.5, in jedem Halten-Modus).</summary>
+        [JsonPropertyName("media_skip_live")] public bool MediaSkipLive { get; set; } = true;
+
         /// <summary>Eckenradius in px (0 = eckig) der OSD-Karten/Neue-App-Popup bzw. des Media-Flyouts.</summary>
         [JsonPropertyName("osd_corner_radius")] public int OsdCornerRadius { get; set; } = 8;
         [JsonPropertyName("media_corner_radius")] public int MediaCornerRadius { get; set; } = 8;
@@ -327,6 +400,26 @@ namespace KnobFlyout.Config
         [JsonPropertyName("media_next_gesture")] public string MediaNextGesture { get; set; } = "double";
         [JsonPropertyName("media_switch_key")] public string MediaSwitchKey { get; set; } = "";
         [JsonPropertyName("media_switch_gesture")] public string MediaSwitchGesture { get; set; } = "hold";
+        /// <summary>„Quelle wechseln“: "switch" = alte Quelle pausieren, neue starten | "select" = nur wählen, die Play/Pause-Taste steuert danach die gewählte.</summary>
+        [JsonPropertyName("media_switch_mode")] public string MediaSwitchMode { get; set; } = "switch";
+
+        /// <summary>Play/Pause-Taste spielt bzw. pausiert immer die Quelle, die das Flyout zeigt (auch einen Video-Tab), statt der, die Windows als aktuell meldet.</summary>
+        [JsonPropertyName("media_playpause_shown")] public bool MediaPlayPauseShown { get; set; } = false;
+
+        /// <summary>Quellen im Flyout (Pills) und für „Quelle wechseln“: höchstens so viele (2–4), die zuletzt gespielten; die gezeigte bleibt immer dabei.</summary>
+        [JsonPropertyName("media_sources_max")] public int MediaSourcesMax { get; set; } = 4;
+        /// <summary>Mehrere Videos eines Browsers einzeln zeigen (Browser-Erweiterung, bei „Nur eine App steuern“); aus = ein Eintrag je Browser.</summary>
+        [JsonPropertyName("media_sources_tabs")] public bool MediaSourcesTabs { get; set; } = true;
+        /// <summary>Quelle, die so viele Minuten nicht mehr gespielt hat, verschwindet aus den Quellen im Flyout (0 = nie; die gezeigte bleibt).</summary>
+        [JsonPropertyName("media_sources_idle")] public int MediaSourcesIdle { get; set; } = 0;
+        /// <summary>Ausblenden nach media_sources_idle nur für Browser-Tabs (Video-Tabs und Browser); andere Apps bleiben.</summary>
+        [JsonPropertyName("media_sources_idle_tabs")] public bool MediaSourcesIdleTabs { get; set; } = false;
+        /// <summary>Feste Quellen: App-Namen wie in der Quellen-Leiste, stehen immer zum Wechseln da (zusätzlich zu „Höchstens“, nie ausgeblendet).</summary>
+        [JsonPropertyName("media_sources_fixed")] public List<string> MediaSourcesFixed { get; set; } = new();
+        /// <summary>Apps ohne Skip: Namen wie in der Quellen-Leiste (z. B. Spotify); ist eine davon das Ziel der Skip-Hotkeys, springen sie nicht (die ±-Knöpfe im Flyout schon).</summary>
+        [JsonPropertyName("media_skip_exclude")] public List<string> MediaSkipExclude { get; set; } = new();
+        /// <summary>Skip-Hotkey bei diesen Apps: pass = Taste geht normal durch (an Windows bzw. das Programm im Vordergrund), track = nächster/voriger Titel.</summary>
+        [JsonPropertyName("media_skip_exclude_mode")] public string MediaSkipExcludeMode { get; set; } = "pass";
         [JsonPropertyName("media_double_ms")] public int MediaDoubleMs { get; set; } = 400;
 
         /// <summary>Snap-Zyklus: weiter gehalten → jeder weitere Wechsel nach halber Haltedauer (sonst nach voller).</summary>
@@ -349,6 +442,17 @@ namespace KnobFlyout.Config
 
         /// <summary>Bildschirmaufbau beim letzten Speichern der Positionen (für Auflösungswechsel).</summary>
         [JsonPropertyName("screen_layout")] public List<ScreenRef> ScreenLayout { get; set; } = new();
+
+        /// <summary>Positionsgedächtnis je Bildschirmaufbau (siehe LayoutMemory), höchstens MaxLayoutMemory Einträge.</summary>
+        [JsonPropertyName("layout_memory")] public Dictionary<string, LayoutMemory> LayoutMemory { get; set; } = new();
+        public const int MaxLayoutMemory = 8;
+
+        /// <summary>Gespeicherte Positionen ohne Kennung bekommen eine (beim Laden).</summary>
+        public void EnsureSnapIds()
+        {
+            foreach (var sp in SnapPositions)
+                if (string.IsNullOrEmpty(sp.Id)) sp.Id = Guid.NewGuid().ToString("N")[..8];
+        }
 
         /// <summary>
         /// Ein aktiver Snap-Punkt mit eigener OSD- UND Flyout-Position setzt das Anhängen ("Zusammen")
@@ -392,6 +496,12 @@ namespace KnobFlyout.Config
         [JsonPropertyName("volume_up_hotkey")] public string VolumeUpHotkey { get; set; } = "";
         [JsonPropertyName("volume_down_hotkey")] public string VolumeDownHotkey { get; set; } = "";
         [JsonPropertyName("volume_mute_hotkey")] public string VolumeMuteHotkey { get; set; } = "";
+
+        /// <summary>Eigene Hotkeys: beliebige Taste, Muster (mehrmals drücken, halten) und Aktion (Input.HotkeyActions).</summary>
+        [JsonPropertyName("custom_hotkeys")] public List<CustomHotkey> CustomHotkeys { get; set; } = new();
+
+        /// <summary>Rückmeldung, wenn ein eigener Hotkey auslöst (gilt für alle; ein Hotkey kann eine eigene wählen).</summary>
+        [JsonPropertyName("hotkey_feedback")] public HotkeyFeedback HotkeyFeedback { get; set; } = new();
 
         /// <summary>Fortschrittsleiste im gewählten Design (Teil des Aufbaus).</summary>
         [JsonIgnore] public bool MediaShowProgress { get => Layout().Shows(MediaLayout.Progress); set => Layout().Set(MediaLayout.Progress, value); }
@@ -573,10 +683,75 @@ namespace KnobFlyout.Config
                 MediaMoreSkipPlayingAdded = true;
                 if (!MediaMoreItems.Contains("skip_playing")) MediaMoreItems.Add("skip_playing");
             }
+            if (!MediaMoreSettingsAdded)
+            {
+                MediaMoreSettingsAdded = true;
+                foreach (var key in MoreMenuSettingKeys)
+                    if (!MediaMoreItems.Contains(key)) MediaMoreItems.Add(key);
+            }
         }
     }
 
     /// <summary>Ein Eintrag in cfg.profile_list (siehe ProfileDefinitions).</summary>
+    /// <summary>
+    /// Eigener Hotkey: Taste oder Kombination (auch eine Modifier-Taste allein, Medien- und Lautstärke-Tasten), wie oft sie
+    /// hintereinander gedrückt wird (höchstens GapMs Abstand), ob beim letzten Druck gehalten wird (HoldMs), ob sie dabei normal
+    /// weiterwirkt (Pass, sonst fängt KnobFlyout sie ab) und welche Aktion auslöst.
+    /// </summary>
+    public sealed class CustomHotkey
+    {
+        public const int MaxPresses = 5;
+        [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+        [JsonPropertyName("key")] public string Key { get; set; } = "";
+        [JsonPropertyName("presses")] public int Presses { get; set; } = 1;
+        [JsonPropertyName("hold")] public bool Hold { get; set; }
+        [JsonPropertyName("hold_ms")] public int HoldMs { get; set; } = 600;
+        [JsonPropertyName("gap_ms")] public int GapMs { get; set; } = 400;
+        [JsonPropertyName("pass")] public bool Pass { get; set; } = true;
+        [JsonPropertyName("action")] public string Action { get; set; } = "flyout_toggle";
+        /// <summary>Rückmeldung: "global" = wie unter „Feedback beim Auslösen“ eingestellt, "own" = OwnFeedback, "off" = keine.</summary>
+        [JsonPropertyName("feedback")] public string Feedback { get; set; } = "global";
+        [JsonPropertyName("own_feedback")] public HotkeyFeedback? OwnFeedback { get; set; }
+
+        /// <summary>Welche Rückmeldung dieser Hotkey gibt (null = keine).</summary>
+        public HotkeyFeedback? FeedbackFor(AppConfig cfg) => Feedback switch
+        {
+            "off" => null,
+            "own" => OwnFeedback ?? cfg.HotkeyFeedback,
+            _ => cfg.HotkeyFeedback,
+        };
+    }
+
+    /// <summary>
+    /// Rückmeldung eines eigenen Hotkeys: Leuchtrand, der um das Media-Flyout und/oder eine kurze OSD-Karte läuft (wie bei
+    /// Gemini), in wählbaren Farben, und/oder ein Ton (Datei aus Windows\Media oder eigene Datei).
+    /// </summary>
+    public sealed class HotkeyFeedback
+    {
+        /// <summary>Wo der Rand läuft: "flyout" | "osd" | "both" | "none".</summary>
+        [JsonPropertyName("where")] public string Where { get; set; } = "flyout";
+        /// <summary>Farben: "gemini" | "purple" | "rgb" | "cover" (Cover- bzw. Design-Farbe) | "custom" (Color).</summary>
+        [JsonPropertyName("colors")] public string Colors { get; set; } = "gemini";
+        [JsonPropertyName("color")] public string Color { get; set; } = "#A855F7";
+        [JsonPropertyName("duration_ms")] public int DurationMs { get; set; } = 1400;
+        /// <summary>Ton: "" = keiner, Dateiname aus Windows\Media (z. B. „Windows Ding.wav“) oder voller Pfad einer eigenen Datei.</summary>
+        [JsonPropertyName("sound")] public string Sound { get; set; } = "";
+
+        // Schaltet die Aktion etwas aus (Anheften, Dauerhaft anzeigen, Flyout, Zufall, Wiederholen): so erkennt man „Aus“.
+        /// <summary>Bei „Aus“ läuft der Streifen andersherum.</summary>
+        [JsonPropertyName("off_reverse")] public bool OffReverse { get; set; } = true;
+        /// <summary>Farben bei „Aus“: "same" = wie bei An, sonst wie Colors plus "red" | "gray"; "custom" = OffColor.</summary>
+        [JsonPropertyName("off_colors")] public string OffColors { get; set; } = "same";
+        [JsonPropertyName("off_color")] public string OffColor { get; set; } = "#EF4444";
+        /// <summary>Ton bei „Aus“: null = wie bei An, "" = keiner, sonst wie Sound.</summary>
+        [JsonPropertyName("off_sound")] public string? OffSound { get; set; }
+
+        /// <summary>Ton für An bzw. Aus.</summary>
+        public string SoundFor(bool off) => off && OffSound != null ? OffSound : Sound;
+
+        public HotkeyFeedback Clone() => (HotkeyFeedback)MemberwiseClone();
+    }
+
     public sealed class ProfileEntry
     {
         [JsonPropertyName("key")] public string Key { get; set; } = "";

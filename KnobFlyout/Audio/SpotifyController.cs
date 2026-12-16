@@ -101,6 +101,7 @@ namespace KnobFlyout.Audio
             }
             catch (Exception ex)
             {
+                listener?.Close(); // Port belegt o. Ä.: nicht offen liegen lassen
                 Logger.Error($"Spotify Listener: {ex.Message}");
                 return (false, Loc.T("Port 5000 konnte nicht geöffnet werden: ", "Could not open port 5000: ") + ex.Message);
             }
@@ -450,6 +451,16 @@ namespace KnobFlyout.Audio
                 }
             }
             if (again) ScheduleFlush();
+        }
+
+        /// <summary>Lautstärke, die der Knopf zuletzt gesetzt bzw. abgeglichen hat (nur lesen; null = nicht angemeldet).</summary>
+        public int? CurrentVolume
+        {
+            get
+            {
+                if (!HasToken) return null;
+                lock (_lock) return _cachedVol;
+            }
         }
 
         /// <summary>Entspricht toggle_mute().</summary>

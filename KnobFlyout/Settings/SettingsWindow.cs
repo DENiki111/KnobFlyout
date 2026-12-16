@@ -86,8 +86,34 @@ namespace KnobFlyout.Settings
         private System.Windows.Threading.DispatcherTimer? _saveTimer;
         private HashSet<string> _assignedAtOpen = new();
         private List<string> _keepAppsAtOpen = new();
-        private bool _bridgeAtOpen; // Browser-Erweiterung beim Öffnen (das „…“-Menü kann sie nebenher schalten)
-        private bool _skipPlayingAtOpen; // „Skip nur bei Wiedergabe“ beim Öffnen (ebenso im „…“-Menü schaltbar)
+        private string _snapsAtOpen = ""; // gespeicherte Positionen beim Öffnen (Bildschirmwechsel rechnet sie nebenher um)
+        private static string SnapsKey(AppConfig c) => System.Text.Json.JsonSerializer.Serialize(c.SnapPositions);
+        // Einstellungen, die das „…“-Menü nebenher schalten kann, mit ihrem Stand beim Öffnen. Beim Speichern gilt für die, die hier
+        // nicht geändert wurden, der Stand von der Platte – sonst überschriebe das Fenster, was im Menü umgeschaltet wurde.
+        private static readonly (Func<AppConfig, object> Get, Action<AppConfig, AppConfig> Take)[] MenuSettings =
+        {
+            (c => c.YoutubeBridge, (to, from) => to.YoutubeBridge = from.YoutubeBridge),
+            (c => c.MediaSkipOnlyPlaying, (to, from) => to.MediaSkipOnlyPlaying = from.MediaSkipOnlyPlaying),
+            (c => c.MediaSkipHotkeysEnabled, (to, from) => to.MediaSkipHotkeysEnabled = from.MediaSkipHotkeysEnabled),
+            (c => c.MediaSourcesTabs, (to, from) => to.MediaSourcesTabs = from.MediaSourcesTabs),
+            (c => c.MediaSwitchMode, (to, from) => to.MediaSwitchMode = from.MediaSwitchMode),
+            (c => c.MediaSourcesMax, (to, from) => to.MediaSourcesMax = from.MediaSourcesMax),
+            (c => c.MediaSkipSeconds, (to, from) => to.MediaSkipSeconds = from.MediaSkipSeconds),
+            (c => c.MediaSkipHold, (to, from) => to.MediaSkipHold = from.MediaSkipHold),
+            (c => c.MediaSkipFfSpeed, (to, from) => to.MediaSkipFfSpeed = from.MediaSkipFfSpeed),
+            (c => c.MediaDurationMs, (to, from) => to.MediaDurationMs = from.MediaDurationMs),
+            (c => c.SnapEnabled, (to, from) => to.SnapEnabled = from.SnapEnabled),
+            (c => c.MouseMode, (to, from) => to.MouseMode = from.MouseMode),
+            // Schalter im Tray-Menü
+            (c => c.HotkeysEnabled, (to, from) => to.HotkeysEnabled = from.HotkeysEnabled),
+            (c => string.Join(",", c.HotkeysOff), (to, from) => to.HotkeysOff = new List<string>(from.HotkeysOff)),
+            (c => c.TargetApp, (to, from) => to.TargetApp = from.TargetApp),
+            (c => c.AutoProfile, (to, from) => to.AutoProfile = from.AutoProfile),
+            (c => c.Osd, (to, from) => to.Osd = from.Osd),
+            (c => c.LiteMode, (to, from) => to.LiteMode = from.LiteMode),
+        };
+        private object[] _menuAtOpen = Array.Empty<object>();
+        private void RememberMenuSettings() => _menuAtOpen = MenuSettings.Select(s => s.Get(_cfg)).ToArray();
         private Action _saveAll = () => { };
         private bool _skipLeavePrompt; // Fenster wird nur neu aufgebaut, die Änderungen ziehen mit um
         private DesignDraft? _designDraft; // Entwurf der Unterseite „Design anpassen“
@@ -111,7 +137,6 @@ namespace KnobFlyout.Settings
             c.Profiles.Values.SelectMany(v => v).Select(a => a.ToLowerInvariant()).ToHashSet();
         private TextBox? _anchorXBox;
         private TextBox? _anchorYBox;
-        private string _snapTab = "tile";          // Gespeicherte Positionen: neue per Kachel oder eigene Position
         private DualTilePicker? _dualPicker;       // Position: Platz-Kacheln (getrennt, OSD und Flyout in einer Auswahl)
         private ScreenTilePicker? _combinedPicker; // Position: Platz-Kacheln (zusammen)
         private bool _layoutTouched; // Anordnung/Ecke hier geändert → Snap-Unabhängigkeit endet
@@ -135,8 +160,8 @@ namespace KnobFlyout.Settings
             _cfg = carry ?? ConfigManager.Load();
             _assignedAtOpen = AssignedApps(_cfg);
             _keepAppsAtOpen = new List<string>(_cfg.MediaKeepApps);
-            _bridgeAtOpen = _cfg.YoutubeBridge;
-            _skipPlayingAtOpen = _cfg.MediaSkipOnlyPlaying;
+            _snapsAtOpen = SnapsKey(_cfg);
+            RememberMenuSettings();
 
             Title = T("KnobFlyout – Einstellungen", "KnobFlyout – Settings");
             Icon = Tray.AppIcon.Render(48); // Titelleiste + Taskleiste
@@ -553,8 +578,21 @@ namespace KnobFlyout.Settings
                 case "youtube": BuildYoutubePage(page); break;
                 case "info": BuildInfoPage(page); break;
             }
+            // Lange Seiten: Reiter statt einer langen Liste (gewählter Reiter bleibt beim Neuaufbau und Seitenwechsel, gemerkt nach
+            // Namen: im Lite-Modus fehlen Reiter, eine Nummer zeigte dann einen anderen)
+            if (PageTabs.Apply(page, _pageTabs.TryGetValue(key, out var tab) ? tab : null) is { } tabs)
+                tabs.SelectedChanged += i =>
+                {
+                    _pageTabs[key] = tabs.Titles[i];
+                    if (_currentPage == key) _pageScroll?.ScrollToTop();
+                };
             return page;
         }
+
+        private readonly Dictionary<string, string> _pageTabs = new();
+
+        /// <summary>Anfang eines Reiters auf der Seite (siehe <see cref="PageTabs"/>).</summary>
+        private static UIElement Tab(string title) => new PageTabs.Mark(title);
 
         // ── Unten: Speichern / Schließen ────────────────────────────────────
         private Border BuildBottomBar()
@@ -612,10 +650,13 @@ namespace KnobFlyout.Settings
                 _cfg.MediaKeepY = onDisk.MediaKeepY;
                 if (_cfg.MediaKeepApps.SequenceEqual(_keepAppsAtOpen)) _cfg.MediaKeepApps = onDisk.MediaKeepApps; // hier nicht geändert: was das „…“-Menü gesetzt hat, bleibt
                 _keepAppsAtOpen = new List<string>(_cfg.MediaKeepApps);
-                if (_cfg.YoutubeBridge == _bridgeAtOpen) _cfg.YoutubeBridge = onDisk.YoutubeBridge; // hier nicht geändert: Stand vom „…“-Menü bleibt
-                _bridgeAtOpen = _cfg.YoutubeBridge;
-                if (_cfg.MediaSkipOnlyPlaying == _skipPlayingAtOpen) _cfg.MediaSkipOnlyPlaying = onDisk.MediaSkipOnlyPlaying; // ebenso
-                _skipPlayingAtOpen = _cfg.MediaSkipOnlyPlaying;
+                // gespeicherte Positionen hier nicht geändert: Stand von der Platte (die App rechnet sie bei einem Bildschirmwechsel um;
+                // sonst schrieb Speichern die alten Werte zurück oder warf eben angelegte Positionen weg)
+                if (SnapsKey(_cfg) == _snapsAtOpen) _cfg.SnapPositions = onDisk.SnapPositions;
+                _snapsAtOpen = SnapsKey(_cfg);
+                for (int i = 0; i < MenuSettings.Length; i++)
+                    if (Equals(MenuSettings[i].Get(_cfg), _menuAtOpen[i])) MenuSettings[i].Take(_cfg, onDisk); // hier nicht geändert: Stand vom „…“-Menü bleibt
+                RememberMenuSettings();
                 if (!_keepPlaceTouched)
                 {
                     _cfg.MediaKeepPreset = onDisk.MediaKeepPreset;
@@ -669,6 +710,7 @@ namespace KnobFlyout.Settings
         {
             page.Children.Add(PageTitle(T("Allgemein", "General")));
 
+            page.Children.Add(Tab(T("Darstellung", "Appearance")));
             page.Children.Add(SectionTitle(T("Darstellung", "Appearance")));
             var langCombo = Combo(160, _cfg.Language == "en" ? 1 : 0, "Deutsch", "English");
             langCombo.SelectionChanged += (_, _) =>
@@ -685,6 +727,7 @@ namespace KnobFlyout.Settings
             page.Children.Add(SettingCard("\uE7AD", T("Animationen", "Animations"), null,
                 Toggle(_cfg.SettingsAnimations, v => Dispatcher.BeginInvoke(new Action(() => SetAnimations(v))))));
 
+            page.Children.Add(Tab(T("Verhalten", "Behavior")));
             page.Children.Add(SectionTitle(T("Modus", "Mode")));
             var lite = Toggle(_cfg.LiteMode, v => Dispatcher.BeginInvoke(new Action(() => ReopenWithLite(v))));
             page.Children.Add(SettingCard("\uE945", T("Lite-Modus", "Lite mode"), // LightningBolt
@@ -710,6 +753,10 @@ namespace KnobFlyout.Settings
                     catch (Exception ex) { Logger.Error($"Autostart: {ex.Message}"); }
                 })));
 
+            page.Children.Add(SectionTitle(T("Tray-Menü", "Tray menu")));
+            page.Children.Add(ExpanderCard("\uE700", T("Einträge im Tray-Menü", "Items in the tray menu"), null, TrayMenuTiles())); // GlobalNavigationButton
+
+            page.Children.Add(Tab(T("Hilfe", "Help")));
             page.Children.Add(SectionTitle(T("Hilfe", "Help")));
             var tutorial = Btn(T("Anzeigen", "Show"), 110);
             tutorial.Margin = new Thickness(0);
@@ -731,13 +778,17 @@ namespace KnobFlyout.Settings
         {
             page.Children.Add(PageTitle("Design"));
 
+            page.Children.Add(Tab(T("Theme", "Color scheme")));
             page.Children.Add(SectionTitle(T("Theme", "Color scheme")));
             page.Children.Add(ThemeCard());
             page.Children.Add(SettingsDesignCard());
 
+            page.Children.Add(Tab("OSD"));
             AddOsdAppearance(page, T("OSD – Aussehen", "OSD – appearance"), designPage: true);
+            page.Children.Add(Tab("Media-Flyout"));
             AddMediaAppearance(page, T("Media-Flyout – Aussehen", "Media flyout – appearance"), designPage: true);
 
+            page.Children.Add(Tab(T("OSD und Flyout", "OSD and flyout")));
             page.Children.Add(SectionTitle(T("OSD und Media-Flyout", "OSD and media flyout")));
             page.Children.Add(ProfileBothCard());
             page.Children.Add(NavCard("\uE790", T("Beide Farben anpassen", "Customize the colors of both"), null, () => // Color
@@ -787,7 +838,7 @@ namespace KnobFlyout.Settings
             box.Margin = new Thickness(0);
             var swatch = new Border
             {
-                Width = 24, Height = 24, Margin = new Thickness(8, 0, 0, 0), CornerRadius = new CornerRadius(6),
+                Width = 32, Height = 32, Margin = new Thickness(8, 0, 0, 0), CornerRadius = new CornerRadius(6),
                 BorderBrush = FieldBorder, BorderThickness = new Thickness(1),
                 Cursor = System.Windows.Input.Cursors.Hand, ToolTip = T("Farbe auswählen", "Pick a color"),
             };
@@ -910,8 +961,8 @@ namespace KnobFlyout.Settings
             }
             _assignedAtOpen = AssignedApps(_cfg);
             _keepAppsAtOpen = new List<string>(_cfg.MediaKeepApps);
-            _bridgeAtOpen = _cfg.YoutubeBridge;
-            _skipPlayingAtOpen = _cfg.MediaSkipOnlyPlaying;
+            _snapsAtOpen = SnapsKey(_cfg);
+            RememberMenuSettings();
             _layoutTouched = false;
             _keepPlaceTouched = false;
             _pages.Clear();
@@ -946,8 +997,20 @@ namespace KnobFlyout.Settings
                 T("Nur bei Steuerung über die Spotify-API", "Only when controlled via the Spotify API"),
                 SliderControl(1, 15, _cfg.StepSpotify, "0' %'", v => _cfg.StepSpotify = (int)v, tick: 1)));
 
+            AddMouseModeCards(page);
+
             page.Children.Add(SectionTitle(T("Eigene Hotkeys", "Own hotkeys")));
             AddVolumeHotkeyCards(page);
+        }
+
+        /// <summary>Maus-Modus: Schalter (gilt mit Speichern) und Hotkey zum Umschalten (Seiten Lautstärke und Hotkeys).</summary>
+        private void AddMouseModeCards(StackPanel page)
+        {
+            page.Children.Add(SettingCard("\uE962", T("Maus-Modus", "Mouse mode"), // Mouse
+                T("Mausrad über einem Fenster mit Ton regelt dessen Lautstärke statt zu scrollen", "Mouse wheel over a window with sound changes its volume instead of scrolling"),
+                Toggle(_cfg.MouseMode, Shared<bool>(v => _cfg.MouseMode = v))));
+            page.Children.Add(SettingCard("\uE765", T("Hotkey: Maus-Modus ein/aus", "Hotkey: mouse mode on/off"), null,
+                BuildHotkeyCapture(_cfg.MouseModeHotkey, Shared<string>(v => _cfg.MouseModeHotkey = v))));
         }
 
         /// <summary>Lauter/Leiser/Stumm auf beliebige Hotkeys (Seiten Lautstärke und Hotkeys); wirken wie die Tasten des Drehknopfs.</summary>
@@ -968,6 +1031,7 @@ namespace KnobFlyout.Settings
         {
             page.Children.Add(PageTitle(T("Profile & Apps", "Profiles & apps")));
 
+            page.Children.Add(Tab(T("Wechseln", "Switching")));
             page.Children.Add(SectionTitle(T("Wechseln", "Switching")));
             page.Children.Add(ProfileHotkeyCard());
 
@@ -976,10 +1040,13 @@ namespace KnobFlyout.Settings
                 T("Alle Apps im Profil", "All apps in the profile"));
             modeCombo.SelectionChanged += (_, _) => _cfg.ProfileMode = modeCombo.SelectedIndex == 1 ? "assigned" : "active";
             page.Children.Add(SettingCard("\uE8AB", T("Gesteuerte Apps", "Controlled apps"), null, modeCombo));
+            page.Children.Add(TargetAppCard());
 
             page.Children.Add(SettingCard("\uE893", T("Leere Profile überspringen", "Skip empty profiles"), null,
                 Toggle(_cfg.SkipEmptyProfiles, v => _cfg.SkipEmptyProfiles = v)));
+            page.Children.Add(AutoProfileCard());
 
+            page.Children.Add(Tab(T("Profile", "Profiles")));
             page.Children.Add(SectionTitle(T("Profile", "Profiles")));
             _profileEditorHost = new StackPanel();
             RenderProfileEditor();
@@ -990,6 +1057,7 @@ namespace KnobFlyout.Settings
             RenderProfileOverview();
             page.Children.Add(ExpanderCard("\uE8A9", T("Profile im Überblick", "Profiles overview"), null, _profileNestedHost));
 
+            page.Children.Add(Tab(T("Neue Apps", "New apps")));
             page.Children.Add(SectionTitle(T("Neue Apps zuweisen", "Assign new apps")));
             page.Children.Add(NewAppPopupCard());
             _autoAssignHost = new ContentControl { Focusable = false };
@@ -999,8 +1067,113 @@ namespace KnobFlyout.Settings
             page.Children.Add(ProfileHotkeysCard(out var profileHotkeyRows));
             _profileHotkeyHost = profileHotkeyRows; // nach Änderungen an den Profilen neu aufbauen
 
+            page.Children.Add(Tab("Apps"));
             page.Children.Add(SectionTitle("Apps"));
             BuildAppsSection(page);
+        }
+
+        /// <summary>
+        /// Welche Einträge im Tray-Menü stehen (tray_items, gilt mit Speichern): Kacheln wie beim „…“-Menü. Hotkeys: „Alle Hotkeys“ =
+        /// Hauptschalter, die einzelnen stehen im Untermenü „Einzelne Hotkeys“; Schalter: Modus, Maus-Modus usw.
+        /// </summary>
+        private StackPanel TrayMenuTiles()
+        {
+            var panel = new StackPanel();
+            void Group(string title, IEnumerable<(string Key, string Glyph, string Label)> items)
+            {
+                panel.Children.Add(new TextBlock { Text = title, Foreground = SubFg, FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 6) });
+                var tiles = new WrapPanel();
+                foreach (var (key, glyph, label) in items)
+                {
+                    string k = key;
+                    tiles.Children.Add(MoreMenuTile(glyph, label, _cfg.TrayItemsOrDefault().Contains(k), on =>
+                    {
+                        var list = _cfg.TrayItemsOrDefault().ToList();
+                        list.Remove(k);
+                        if (on) list.Add(k);
+                        _cfg.TrayItems = list;
+                    }, false));
+                }
+                panel.Children.Add(tiles);
+            }
+            Group(T("Hotkeys", "Hotkeys"), new[] { (Input.HotkeyGroups.TrayHotkeys, "\uE765", T("Alle Hotkeys", "All hotkeys")) }
+                .Concat(Input.HotkeyGroups.All().Select(g => (Input.HotkeyGroups.TrayKey(g.Key), g.Glyph, g.Label))));
+            Group(T("Schalter", "Switches"), new[]
+            {
+                (Input.HotkeyGroups.TrayMode, "\uE945", T("Modus Voll/Lite", "Mode full/lite")),
+                (Input.HotkeyGroups.TrayMouse, "\uE962", T("Maus-Modus", "Mouse mode")),
+                (Input.HotkeyGroups.TrayTarget, "\uE73A", T("Nur eine App steuern", "Control only one app")),
+                (Input.HotkeyGroups.TrayAuto, "\uE8B1", T("Automatisch wechseln", "Switch automatically")),
+                (Input.HotkeyGroups.TrayBridge, "\uE774", T("Browser-Erweiterung", "Browser extension")),
+                (Input.HotkeyGroups.TrayOsd, "\uE7F4", T("OSD anzeigen", "Show OSD")),
+            });
+            return panel;
+        }
+
+        /// <summary>Automatisch wechseln: Profil der App, die zuletzt losgespielt hat (Auslöser Ton oder Medien, OSD schaltbar).</summary>
+        private Border AutoProfileCard()
+        {
+            var rows = new StackPanel();
+            string[] sources = { "sound", "media", "priority" };
+            var source = Combo(240, Math.Max(0, Array.IndexOf(sources, _cfg.AutoProfileSource)),
+                T("Jeder hörbare Ton", "Any audible sound"),
+                T("Nur Medien-Wiedergabe", "Media playback only"),
+                T("Medien-Priorität", "Media priority"));
+            rows.Children.Add(OptionRow(T("Auslöser", "Trigger"), source));
+            // Medien-Priorität: ab wann eine Medienquelle als inaktiv gilt, und ob es zu ihr zurückwechselt
+            int[] inactive = { 5, 10, 20, 30 };
+            var inactiveRow = OptionRow(T("Medienquelle gilt als inaktiv nach", "Media source counts as inactive after"),
+                Segments(inactive.Select(v => (v.ToString(), $"{v} s")).ToArray(),
+                    (inactive.Contains(_cfg.AutoProfileInactiveSeconds) ? _cfg.AutoProfileInactiveSeconds : 10).ToString(),
+                    v => _cfg.AutoProfileInactiveSeconds = int.Parse(v)));
+            var returnRow = OptionRow(T("Zurück zur Medienquelle, wenn sie wieder spielt", "Back to the media source when it plays again"),
+                Toggle(_cfg.AutoProfileReturn, v => _cfg.AutoProfileReturn = v));
+            rows.Children.Add(inactiveRow);
+            rows.Children.Add(returnRow);
+            void ShowPriority() => inactiveRow.Visibility = returnRow.Visibility =
+                _cfg.AutoProfileSource == "priority" ? Visibility.Visible : Visibility.Collapsed;
+            ShowPriority();
+            source.SelectionChanged += (_, _) =>
+            {
+                _cfg.AutoProfileSource = sources[Math.Max(0, source.SelectedIndex)];
+                ShowPriority();
+            };
+            rows.Children.Add(OptionRow(T("Profil-OSD anzeigen", "Show profile OSD"),
+                Toggle(_cfg.AutoProfileOsd, v => _cfg.AutoProfileOsd = v)));
+            return ExpanderCard("", T("Automatisch wechseln", "Switch automatically"),
+                T("Zum Profil der App, die zuletzt losgespielt hat; Medien-Priorität: Medien bleiben vor einem startenden Spiel, nach der Pause wechselt es zum Spiel",
+                  "To the profile of the app that started playing last; media priority: media stays ahead of a starting game, after a pause it switches to the game"), rows,
+                headerControl: Toggle(_cfg.AutoProfile, v => _cfg.AutoProfile = v));
+        }
+
+        /// <summary>Nur eine App steuern: Spielen mehrere Apps des Profils, gilt alles nur für die gewählte (neue App, Auswahl im OSD, Hotkey).</summary>
+        private Border TargetAppCard()
+        {
+            var rows = new StackPanel();
+            var fresh = Combo(220, _cfg.TargetAppNew == "keep" ? 1 : 0,
+                T("Wird gewählt", "Gets selected"),
+                T("Auswahl bleibt", "Selection stays"));
+            fresh.SelectionChanged += (_, _) => _cfg.TargetAppNew = fresh.SelectedIndex == 1 ? "keep" : "new";
+            rows.Children.Add(OptionRow(T("Neu startende App", "Newly started app"), fresh));
+            rows.Children.Add(OptionRow(T("Im OSD wählen", "Choose in the OSD"), TargetOsdCombo(v => _cfg.TargetAppOsd = v)));
+            rows.Children.Add(OptionRow(T("Hotkey: nächste App", "Hotkey: next app"),
+                BuildHotkeyCapture(_cfg.TargetAppHotkey, Shared<string>(v => _cfg.TargetAppHotkey = v))));
+            return ExpanderCard("\uE73A", T("Nur eine App steuern", "Control only one app"), // CheckboxComposite
+                T("Spielen mehrere Apps im Profil: Knopf, Flyout, Skip und Play/Pause nur für die gewählte",
+                  "When several apps in the profile play: knob, flyout, skip and play/pause only for the chosen one"), rows,
+                headerControl: Toggle(_cfg.TargetApp, v => _cfg.TargetApp = v));
+        }
+
+        /// <summary>Wie man im Lautstärke-OSD die App wählt (Profile &amp; Apps und „Design anpassen“ des OSD).</summary>
+        private ComboBox TargetOsdCombo(Action<string> set)
+        {
+            string[] keys = { "click", "pills", "wheel" };
+            var combo = Combo(220, Math.Max(0, Array.IndexOf(keys, _cfg.TargetAppOsd)),
+                T("Klick wechselt (1/2)", "Click switches (1/2)"),
+                T("App-Pills", "App pills"),
+                T("Mausrad", "Mouse wheel"));
+            combo.SelectionChanged += (_, _) => set(keys[Math.Max(0, combo.SelectedIndex)]);
+            return combo;
         }
 
         // ── Profile bearbeiten (cfg.profile_list, max. 6, alle änderbar und löschbar) ──
@@ -1174,7 +1347,7 @@ namespace KnobFlyout.Settings
             boxes["profile_color_" + entry.Key] = box;
             var swatch = new Border
             {
-                Width = 24, Height = 24, Margin = new Thickness(8, 0, 0, 0), CornerRadius = new CornerRadius(6),
+                Width = 32, Height = 32, Margin = new Thickness(8, 0, 0, 0), CornerRadius = new CornerRadius(6),
                 BorderBrush = FieldBorder, BorderThickness = new Thickness(1),
                 Cursor = System.Windows.Input.Cursors.Hand, ToolTip = T("Farbe auswählen", "Pick a color"),
             };
@@ -1492,7 +1665,7 @@ namespace KnobFlyout.Settings
             }
 
             foreach (var proc in running.OrderBy(a => a.ToLowerInvariant()))
-                _activeListHost.Children.Add(AppRow.Build(_cfg, proc, true, RerenderApps));
+                _activeListHost.Children.Add(AppRow.Build(_cfg, proc, true, RerenderApps, withStep: true));
         }
 
         /// <summary>Entspricht _all_apps: laufende Audio-Apps + seen_apps + bereits zugewiesene/ausgeschlossene Apps.</summary>
@@ -1523,7 +1696,7 @@ namespace KnobFlyout.Settings
             }
 
             foreach (var proc in filtered)
-                _appListHost.Children.Add(AppRow.Build(_cfg, proc, runningSet.Contains(proc.ToLowerInvariant()), RerenderApps));
+                _appListHost.Children.Add(AppRow.Build(_cfg, proc, runningSet.Contains(proc.ToLowerInvariant()), RerenderApps, withStep: true));
         }
 
         /// <summary>Entspricht _render_profiles(): je Profil ein Expander mit dessen zugewiesenen Apps.</summary>
@@ -1555,7 +1728,7 @@ namespace KnobFlyout.Settings
                 logo.Margin = new Thickness(0, 0, 6, 0);
                 var header = new StackPanel { Orientation = Orientation.Horizontal };
                 header.Children.Add(logo);
-                header.Children.Add(new TextBlock { Text = $"{p.Name} ({apps.Count})", Foreground = FromHex(color), FontWeight = FontWeights.SemiBold });
+                header.Children.Add(new TextBlock { Text = $"{p.Name} ({apps.Count})", Foreground = Fg, FontWeight = FontWeights.SemiBold }); // Farbe trägt das Logo
                 _profileNestedHost.Children.Add(new Expander
                 {
                     Header = header,
@@ -1572,6 +1745,7 @@ namespace KnobFlyout.Settings
         {
             page.Children.Add(PageTitle(T("OSD – Lautstärke-Anzeige", "OSD – volume display")));
 
+            page.Children.Add(Tab(T("Anzeige", "Display")));
             page.Children.Add(SectionTitle(T("Anzeige", "Display")));
             page.Children.Add(SettingCard("\uE7F4", T("OSD anzeigen", "Show OSD"), null,
                 Toggle(_cfg.Osd, v => _cfg.Osd = v)));
@@ -1580,6 +1754,7 @@ namespace KnobFlyout.Settings
             page.Children.Add(SettingCard("\uE8BB", T("Per Klick ausblenden", "Click to dismiss"), null,
                 Toggle(_cfg.ClickToDismiss, v => _cfg.ClickToDismiss = v)));
 
+            page.Children.Add(Tab(T("Aussehen", "Appearance")));
             AddOsdAppearance(page, T("Aussehen", "Appearance"), designPage: false);
         }
 
@@ -1592,8 +1767,8 @@ namespace KnobFlyout.Settings
             // ── Aussehen (Augen-Knopf = Live-Vorschau) ──
             page.Children.Add(SectionTitle(appearanceTitle));
             // Ältere Designs, dahinter alle aus dem Design-System (Designs.All, z. B. „Dynamic Island“).
-            string[] osdDesigns = new[] { "dark", "modern", "win11" }.Concat(Designs.All.Select(d => d.Key)).ToArray();
-            string[] osdDesignNames = new[] { T("Eigenes", "Custom"), "ModernFlyouts", "Windows 11" }.Concat(Designs.All.Select(d => d.Name)).ToArray();
+            string[] osdDesigns = OsdDesignKeys;
+            string[] osdDesignNames = OsdDesignNames;
             int OsdDesignIndex(string design) => Math.Max(0, Array.IndexOf(osdDesigns, design == "windows" ? "modern" : design));
             var designCombo = Combo(200, OsdDesignIndex(_cfg.OsdDesign), osdDesignNames);
             ComboBox? ownCombo = null;
@@ -2034,6 +2209,7 @@ namespace KnobFlyout.Settings
         {
             page.Children.Add(PageTitle("Media-Flyout"));
 
+            page.Children.Add(Tab(T("Anzeige", "Display")));
             page.Children.Add(SectionTitle(T("Anzeige", "Display")));
             page.Children.Add(SettingCard("\uE8D6", T("Media-Flyout anzeigen", "Show media flyout"), null,
                 Toggle(_cfg.MediaEnabled, v => _cfg.MediaEnabled = v)));
@@ -2048,11 +2224,103 @@ namespace KnobFlyout.Settings
             page.Children.Add(ExpanderCard("\uE712", T("„…“-Menü", "“…” menu"), null, BuildMoreMenuOptions(),
                 headerControl: showMore));
 
+            page.Children.Add(SourcesCard());
+
+            page.Children.Add(Tab(T("Aussehen", "Appearance")));
             AddMediaAppearance(page, T("Aussehen", "Appearance"), designPage: false);
 
-            page.Children.Add(SectionTitle(T("Tasten", "Keys")));
+            page.Children.Add(Tab("Skip"));
             AddSkipHotkeyCards(page);
+            page.Children.Add(Tab(T("Mediengesten", "Media gestures")));
+            page.Children.Add(PlayPauseShownCard());
             AddGestureCards(page);
+        }
+
+        /// <summary>Play/Pause-Taste steuert immer die Quelle im Flyout (Seiten Media-Flyout und Hotkeys).</summary>
+        private Border PlayPauseShownCard() =>
+            SettingCard("", T("Play/Pause-Taste steuert das Flyout", "Play/Pause key controls the flyout"),
+                T("Spielt oder pausiert die Quelle, die das Flyout zeigt, statt der, die Windows wählt",
+                  "Plays or pauses the source the flyout shows instead of the one Windows picks"),
+                Toggle(_cfg.MediaPlayPauseShown, Shared<bool>(v => _cfg.MediaPlayPauseShown = v)));
+
+        /// <summary>Quellen im Flyout (und für „Quelle wechseln“): höchstens 4/3/2 zuletzt gespielte, Browser-Videos einzeln oder einer je Browser.</summary>
+        private const int MaxIdleMinutes = 1440; // 24 Std.
+
+        private Border SourcesCard()
+        {
+            var rows = new StackPanel();
+            rows.Children.Add(OptionRow(T("Höchstens (zuletzt gespielte)", "At most (last played)"),
+                Segments(new[] { ("2", "2"), ("3", "3"), ("4", "4") }, Math.Clamp(_cfg.MediaSourcesMax, 2, 4).ToString(), v => _cfg.MediaSourcesMax = int.Parse(v))));
+            // Inaktive ausblenden: Vorgaben als Segmente, darunter jede Minutenzahl (0 = nie); beide zeigen denselben Wert
+            int idleNow = Math.Clamp(_cfg.MediaSourcesIdle, 0, MaxIdleMinutes);
+            var field = TextField(idleNow.ToString(), 64);
+            field.MaxLength = 4;
+            field.HorizontalContentAlignment = HorizontalAlignment.Right;
+            bool fromSegment = false;
+            var presets = Segments(new[] { ("0", T("Nie", "Never")), ("1", T("1 Min.", "1 min")), ("5", T("5 Min.", "5 min")), ("15", T("15 Min.", "15 min")), ("60", T("1 Std.", "1 h")) },
+                idleNow.ToString(), v =>
+                {
+                    _cfg.MediaSourcesIdle = int.Parse(v);
+                    fromSegment = true;
+                    field.Text = v;
+                    fromSegment = false;
+                }, out var selectPreset);
+            field.PreviewTextInput += (_, e) => e.Handled = !e.Text.All(char.IsDigit);
+            DataObject.AddPastingHandler(field, (_, e) =>
+            {
+                if (!(e.DataObject.GetData(typeof(string)) is string pasted && pasted.All(char.IsDigit))) e.CancelCommand();
+            });
+            field.TextChanged += (_, _) =>
+            {
+                if (fromSegment) return;
+                if (!int.TryParse(field.Text, out int minutes)) minutes = 0; // leer = nie
+                minutes = Math.Clamp(minutes, 0, MaxIdleMinutes);
+                _cfg.MediaSourcesIdle = minutes;
+                selectPreset(minutes.ToString()); // keine Vorgabe passt: keine hervorgehoben
+            };
+            field.LostFocus += (_, _) => { if (field.Text != _cfg.MediaSourcesIdle.ToString()) field.Text = _cfg.MediaSourcesIdle.ToString(); };
+            rows.Children.Add(OptionRow(T("Inaktive ausblenden nach", "Hide inactive after"), presets));
+            var custom = new StackPanel { Orientation = Orientation.Horizontal };
+            custom.Children.Add(field);
+            custom.Children.Add(new TextBlock { Text = T("Min. (0 = nie)", "min (0 = never)"), Foreground = SubFg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+            rows.Children.Add(OptionRow(T("Eigene Zeit", "Own time"), custom));
+            rows.Children.Add(OptionRow(T("Ausblenden nur für Browser-Tabs", "Hide only browser tabs"),
+                Toggle(_cfg.MediaSourcesIdleTabs, v => _cfg.MediaSourcesIdleTabs = v)));
+            rows.Children.Add(OptionRow(T("Feste Quellen (immer da, zusätzlich)", "Fixed sources (always there, extra)"), FixedSourceChips()));
+            rows.Children.Add(OptionRow(T("Browser-Videos einzeln (bei „Nur eine App steuern“)", "Browser videos one by one (with “Control only one app”)"),
+                Toggle(_cfg.MediaSourcesTabs, v => _cfg.MediaSourcesTabs = v)));
+            return ExpanderCard("", T("Quellen", "Sources"), null, rows);
+        }
+
+        /// <summary>Feste Quellen als Chips: laufende Quellen und schon gewählte, Klick schaltet (media_sources_fixed).</summary>
+        private WrapPanel FixedSourceChips() => SourceNameChips(_cfg.MediaSourcesFixed, () => { });
+
+        /// <summary>Quellen als Chips (laufende und schon gewählte), Klick schaltet den Namen in der Liste an/aus.</summary>
+        private WrapPanel SourceNameChips(List<string> list, Action changed)
+        {
+            var host = new WrapPanel();
+            void Render()
+            {
+                host.Children.Clear();
+                var names = LiveMediaApps().Concat(list).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
+                if (names.Count == 0)
+                    host.Children.Add(new TextBlock { Text = T("(keine Quelle offen)", "(no source open)"), Foreground = SubFg, VerticalAlignment = VerticalAlignment.Center });
+                foreach (var name in names)
+                {
+                    bool on = list.Contains(name, StringComparer.OrdinalIgnoreCase);
+                    var chip = Chip(name, on, () =>
+                    {
+                        if (on) list.RemoveAll(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+                        else list.Add(name);
+                        changed();
+                        Render();
+                    }, check: true);
+                    chip.Margin = new Thickness(0, 0, 6, 6);
+                    host.Children.Add(chip);
+                }
+            }
+            Render();
+            return host;
         }
 
         private List<string> LiveMediaApps() =>
@@ -2067,8 +2335,8 @@ namespace KnobFlyout.Settings
             // ── Aussehen (Augen-Knopf = Live-Vorschau) ──
             page.Children.Add(SectionTitle(appearanceTitle));
             // Ältere Designs, dahinter alle aus dem Design-System (Designs.All, z. B. „Dynamic Island“).
-            string[] mediaDesigns = new[] { "modernflyouts", "win11", "custom" }.Concat(Designs.All.Select(d => d.Key)).ToArray();
-            string[] mediaDesignNames = new[] { "ModernFlyouts", "Windows 11", T("Eigenes", "Custom") }.Concat(Designs.All.Select(d => d.Name)).ToArray();
+            string[] mediaDesigns = MediaDesignKeys;
+            string[] mediaDesignNames = MediaDesignNames;
             var mediaDesign = Combo(200, Math.Max(0, Array.IndexOf(mediaDesigns, _cfg.MediaDesign)), mediaDesignNames);
             ComboBox? ownCombo = null;
             Action refreshProfile = () => { };
@@ -2109,7 +2377,7 @@ namespace KnobFlyout.Settings
         private List<(CheckBox Toggle, Func<bool> Value)> _mediaContentToggles = new();
         private string _subParent = "media";                      // Seite, von der der Editor geöffnet wurde (Zurück, Navigation)
         private readonly HashSet<string> _customExpanded = new(); // aufgeklappte Bereiche (bleiben beim Umsortieren offen)
-        private string _designTab = "template";                   // gewählter Reiter
+        private string _designTab = "design";                     // gewählter Reiter
         private string _osdKind = OsdCardLayout.Volume;           // OSD-Aufbau: gewählte Karte
         private System.Windows.Threading.DispatcherTimer? _customPreviewTimer;
         private Action? _customPreviewDispose; // beendet das Live-Flyout der Vorschau
@@ -2132,7 +2400,7 @@ namespace KnobFlyout.Settings
         {
             _subParent = parent;
             _customExpanded.Clear();
-            _designTab = "template";
+            _designTab = "design";
             _osdKind = OsdCardLayout.Volume;
             _designDraft = new DesignDraft(_cfg);
             SelectPage(key);
@@ -2209,7 +2477,7 @@ namespace KnobFlyout.Settings
             if (kind != OsdCardLayout.Volume || !_cfg.OsdPreviewLive) return OsdDesignEditor.Preview(cfg, kind);
             try
             {
-                var card = OsdCard.CreateLiveVolumePreview(cfg, _liveOsdName, _liveOsdPct, _liveOsdMuted, out var update);
+                var card = OsdCard.CreateLiveVolumePreview(cfg, _liveOsdName, _liveOsdPct, _liveOsdMuted, out var update, OsdCard.SampleTarget(cfg));
                 _liveOsdCard = update;
                 card.IsHitTestVisible = false;
                 return card;
@@ -2271,10 +2539,67 @@ namespace KnobFlyout.Settings
                 panel.Children.Add(crumbs);
             }
 
-            // Echte Größe, bei hohen Aufbauten (Cover oben) bzw. niedrigem Fenster verkleinert, damit unten genug Platz für die Einstellungen bleibt.
-            var previewHost = new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center };
-            void Fit() => previewHost.MaxHeight = both ? Math.Clamp(ActualHeight - 470, 130, 260) : Math.Clamp(ActualHeight - 470, 110, 230);
-            string snapshot = "";
+            // Fester Vorschau-Bereich: Seine Höhe hängt nur an der Fensterhöhe, das Menü darunter springt also nicht, wenn OSD oder
+            // Flyout größer oder kleiner werden. Darin stehen sie in echter Größe und werden nur verkleinert, wenn sie nicht hineinpassen.
+            // Die eingestellte Größe (Zoom) baut nichts neu: Die Vorschau entsteht ohne Zoom, der Zoom wird als Skalierung weich angefahren.
+            double AreaHeight() => Math.Clamp(ActualHeight - 420, 150, both ? 340 : 320);
+            var area = new Grid { Height = AreaHeight(), ClipToBounds = true };
+            var scale = new ScaleTransform(1, 1);
+            var scaleHost = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, LayoutTransform = scale,
+            };
+            area.Children.Add(scaleHost);
+            double zoom = 1, shownScale = -1;
+            void FitPreview(bool animate)
+            {
+                if (scaleHost.Child is not FrameworkElement content) return;
+                content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var size = content.DesiredSize;
+                if (size.Width <= 0 || size.Height <= 0) return;
+                double width = area.ActualWidth > 0 ? area.ActualWidth : Math.Max(300, ActualWidth - 420);
+                double target = Math.Min(zoom, Math.Min(width / size.Width, area.Height / size.Height));
+                if (Math.Abs(target - shownScale) < 0.001) return;
+                bool smooth = animate && shownScale > 0 && Motion.Enabled;
+                shownScale = target;
+                if (smooth)
+                {
+                    var glide = new System.Windows.Media.Animation.DoubleAnimation(target, TimeSpan.FromMilliseconds(200))
+                    {
+                        EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
+                    };
+                    scale.BeginAnimation(ScaleTransform.ScaleXProperty, glide);
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, glide);
+                }
+                else
+                {
+                    scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    scale.ScaleX = scale.ScaleY = target;
+                }
+            }
+            area.SizeChanged += (_, e) => { if (e.WidthChanged) FitPreview(false); };
+            void Show(FrameworkElement content)
+            {
+                scaleHost.Child = content;
+                content.SizeChanged += (_, _) => FitPreview(true); // echte Wiedergabe: Quellen erscheinen, andere Höhe
+                FitPreview(false);
+            }
+            // Vorschau ohne Zoom (der kommt als Skalierung); bei „Beide Farben anpassen“ wird er nicht eingestellt: wie gespeichert
+            AppConfig Unzoomed()
+            {
+                var copy = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(System.Text.Json.JsonSerializer.Serialize(src)) ?? new AppConfig();
+                if (both) return copy;
+                if (osd)
+                {
+                    var layout = copy.CardLayout();
+                    layout.Zoom = 0;
+                    copy.SetCardLayout(layout);
+                }
+                else copy.Layout().Zoom = 0;
+                return copy;
+            }
+            string snapshot = "", screenWanted = "";
             var saveDraft = AccentBtn(T("Als eigenes Design speichern", "Save as your own design"));
             saveDraft.Click += (_, _) =>
             {
@@ -2285,16 +2610,50 @@ namespace KnobFlyout.Settings
             if (_cfg.OsdPreviewLive) ReadLiveOsd();
             void Refresh()
             {
-                Fit();
+                area.Height = AreaHeight();
                 bool dirty = draft?.Dirty == true;
                 saveDraft.IsEnabled = dirty;
                 saveDraft.Background = dirty ? Accent : ButtonBg;
                 saveDraft.BorderBrush = dirty ? Accent : ButtonBorder;
                 saveDraft.Foreground = dirty ? Brushes.White : SubFg;
-                string now;
-                try { now = System.Text.Json.JsonSerializer.Serialize(src) + _cfg.MediaPreviewLive + _cfg.OsdPreviewLive + _cfg.DesignPreviewScreen; }
+                string flags = $"{_cfg.MediaPreviewLive}{_cfg.OsdPreviewLive}{_cfg.DesignPreviewScreen}";
+                AppConfig shown;
+                string now, full;
+                try
+                {
+                    shown = Unzoomed();
+                    now = System.Text.Json.JsonSerializer.Serialize(shown) + flags;
+                    full = System.Text.Json.JsonSerializer.Serialize(src) + flags;
+                }
                 catch { return; }
-                if (now == snapshot) return;
+                zoom = both ? 1 : osd ? src.CardLayout().Scale : src.Layout().Scale;
+
+                // Auf dem Bildschirm: echte Fenster, erst nach einer kurzen Ruhe neu (beim Ziehen eines Reglers kein Flackern)
+                if (!_cfg.DesignPreviewScreen)
+                {
+                    _screenDelay?.Stop();
+                    screenWanted = "";
+                    _screen.Close();
+                }
+                else if (full != screenWanted)
+                {
+                    screenWanted = full;
+                    _screenDelay?.Stop();
+                    _screenDelay = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_screen.IsOpen ? 250 : 0) };
+                    _screenDelay.Tick += (_, _) =>
+                    {
+                        _screenDelay?.Stop();
+                        _screen.Show(src, _cfg.MediaPreviewLive ? _media : null, _cfg.OsdPreviewLive ? _liveOsdName : "Spotify",
+                            _cfg.OsdPreviewLive ? _liveOsdPct : 64, _cfg.OsdPreviewLive && _liveOsdMuted, screenWanted);
+                    };
+                    _screenDelay.Start();
+                }
+
+                if (now == snapshot)
+                {
+                    FitPreview(animate: true); // nur die Größe geändert: weich hinfahren, nichts neu bauen
+                    return;
+                }
                 snapshot = now;
                 try
                 {
@@ -2307,11 +2666,11 @@ namespace KnobFlyout.Settings
                         var cards = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
                         foreach (var kind in OsdCardLayout.Kinds)
                         {
-                            var card = OsdPreviewCard(src, kind);
+                            var card = OsdPreviewCard(shown, kind);
                             card.Margin = new Thickness(6);
                             cards.Children.Add(card);
                         }
-                        previewHost.Child = cards;
+                        Show(cards);
                     }
                     else if (both)
                     {
@@ -2319,28 +2678,24 @@ namespace KnobFlyout.Settings
                         var cards = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Center };
                         foreach (var kind in OsdCardLayout.Kinds)
                         {
-                            var card = OsdPreviewCard(src, kind);
+                            var card = OsdPreviewCard(shown, kind);
                             card.Margin = new Thickness(6);
                             cards.Children.Add(card);
                         }
-                        var flyout = FlyoutPreview(src);
+                        var flyout = FlyoutPreview(shown);
                         flyout.Margin = new Thickness(18, 0, 0, 0);
                         flyout.VerticalAlignment = VerticalAlignment.Center;
                         var row = new StackPanel { Orientation = Orientation.Horizontal };
                         row.Children.Add(cards);
                         row.Children.Add(flyout);
-                        previewHost.Child = row;
+                        Show(row);
                     }
-                    else previewHost.Child = FlyoutPreview(src);
+                    else Show(FlyoutPreview(shown));
                 }
                 catch (Exception ex) { Logger.Error($"Design-Vorschau: {ex.Message}"); }
-
-                if (_cfg.DesignPreviewScreen)
-                    _screen.Show(src, _cfg.MediaPreviewLive ? _media : null, _cfg.OsdPreviewLive ? _liveOsdName : "Spotify",
-                        _cfg.OsdPreviewLive ? _liveOsdPct : 64, _cfg.OsdPreviewLive && _liveOsdMuted, now);
-                else _screen.Close();
             }
             Refresh();
+            _previewRefresh = Refresh;
 
             // bricht bei schmalem Fenster in eine zweite Zeile um
             var liveRow = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
@@ -2370,7 +2725,7 @@ namespace KnobFlyout.Settings
             saveDraft.Margin = new Thickness(10, 4, 10, 0);
             if (draft != null) liveRow.Children.Add(saveDraft);
 
-            panel.Children.Add(new Border { Margin = new Thickness(0, 12, 0, 0), Child = previewHost });
+            panel.Children.Add(new Border { Margin = new Thickness(0, 12, 0, 0), Child = area });
             panel.Children.Add(liveRow);
             _pinnedTop.Child = panel;
             _pinnedTop.Visibility = Visibility.Visible;
@@ -2413,10 +2768,31 @@ namespace KnobFlyout.Settings
             return true;
         }
 
+        private System.Windows.Threading.DispatcherTimer? _screenDelay; // „Dauerhaft auf dem Bildschirm“ erst nach kurzer Ruhe neu
+        private Action? _previewRefresh;                                    // Vorschau im Kopf von „Design anpassen“ nachziehen
+        private bool _previewPending;
+
+        /// <summary>
+        /// Entwurf geändert (Regler in „Design anpassen“): Vorschau gleich nachziehen statt erst beim nächsten Takt; mehrere Änderungen
+        /// kurz hintereinander (Regler ziehen) laufen zusammen, die Eingabe geht vor.
+        /// </summary>
+        private void PreviewNow()
+        {
+            if (_previewRefresh == null || _previewPending) return;
+            _previewPending = true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _previewPending = false;
+                _previewRefresh?.Invoke();
+            }), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
         private void HideMediaCustomHeader()
         {
             _customPreviewTimer?.Stop();
             _customPreviewTimer = null;
+            _screenDelay?.Stop();
+            _previewRefresh = null;
             _customPreviewDispose?.Invoke();
             _customPreviewDispose = null;
             _liveOsdCard = null;
@@ -2441,14 +2817,89 @@ namespace KnobFlyout.Settings
 
         private (string Key, string Label)[] MediaDraftTabs() => new[]
         {
-            ("template", T("Vorlage", "Template")), ("layout", T("Aufbau", "Layout")), ("colors", T("Farben", "Colors")),
+            ("design", "Design"), ("template", T("Vorlage", "Template")), ("layout", T("Aufbau", "Layout")), ("colors", T("Farben", "Colors")),
             ("opacity", T("Deckkraft", "Opacity")), ("cover", T("Hintergrund", "Background")),
         };
 
         private (string Key, string Label)[] OsdDraftTabs() => new[]
         {
-            ("template", T("Vorlage", "Template")), ("layout", T("Aufbau", "Layout")), ("colors", T("Farben", "Colors")), ("opacity", T("Deckkraft", "Opacity")),
+            ("design", "Design"), ("template", T("Vorlage", "Template")), ("layout", T("Aufbau", "Layout")), ("colors", T("Farben", "Colors")), ("opacity", T("Deckkraft", "Opacity")),
         };
+
+        // Designs in der Reihenfolge der Auswahllisten: ältere, dahinter alle aus dem Design-System
+        private static string[] OsdDesignKeys => new[] { "dark", "modern", "win11" }.Concat(Designs.All.Select(d => d.Key)).ToArray();
+        private static string[] OsdDesignNames => new[] { T("Eigenes", "Custom"), "ModernFlyouts", "Windows 11" }.Concat(Designs.All.Select(d => d.Name)).ToArray();
+        private static string[] MediaDesignKeys => new[] { "modernflyouts", "win11", "custom" }.Concat(Designs.All.Select(d => d.Key)).ToArray();
+        private static string[] MediaDesignNames => new[] { "ModernFlyouts", "Windows 11", T("Eigenes", "Custom") }.Concat(Designs.All.Select(d => d.Name)).ToArray();
+
+        /// <summary>
+        /// Reiter „Design“ von „Design anpassen“: alle Designs als Kacheln mit echter Vorschau. Ein Klick wählt das Design wie die Auswahl
+        /// auf der Seite OSD bzw. Media-Flyout (gilt mit „Speichern“); der Entwurf beginnt danach mit diesem Design.
+        /// </summary>
+        private UIElement DesignTiles(bool osd)
+        {
+            string[] keys = osd ? OsdDesignKeys : MediaDesignKeys, names = osd ? OsdDesignNames : MediaDesignNames;
+            string current = osd ? (_cfg.OsdDesign == "windows" ? "modern" : _cfg.OsdDesign) : _cfg.MediaDesign;
+            var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                string key = keys[i];
+                bool on = key == current;
+                var sample = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(System.Text.Json.JsonSerializer.Serialize(_cfg)) ?? new AppConfig();
+                FrameworkElement preview;
+                try
+                {
+                    if (osd)
+                    {
+                        sample.OsdDesign = key;
+                        sample.OsdSavedActive = ""; // wie der Klick: Design mit seinen gespeicherten Farben, ohne eigenes Design
+                        preview = OsdCard.CreatePreview(sample, OsdCardLayout.Volume);
+                    }
+                    else
+                    {
+                        sample.SelectMediaPreset(key);
+                        preview = MediaOsd.CreatePreview(sample);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Design-Kachel {key}: {ex.Message}");
+                    preview = new Border();
+                }
+                preview.IsHitTestVisible = false;
+                var content = new StackPanel();
+                content.Children.Add(new Viewbox { Height = osd ? 46 : 110, Stretch = Stretch.Uniform, Child = preview });
+                content.Children.Add(new TextBlock
+                {
+                    Text = names[i], FontSize = 14, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, Foreground = Fg,
+                    HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 8, 0, 0),
+                });
+                var tile = new Border
+                {
+                    Background = CardBg, BorderBrush = on ? Accent : CardBorder, BorderThickness = new Thickness(on ? 2 : 1), CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(on ? 9 : 10), Margin = new Thickness(0, 0, i % 3 < 2 ? 8 : 0, 8), Cursor = System.Windows.Input.Cursors.Hand, Child = content,
+                    ToolTip = on ? T("Gewähltes Design", "Chosen design") : T("Dieses Design wählen", "Choose this design"),
+                };
+                tile.MouseEnter += (_, _) => Motion.Fade(tile, HoverBg);
+                tile.MouseLeave += (_, _) => Motion.Fade(tile, CardBg);
+                tile.MouseLeftButtonUp += (_, _) =>
+                {
+                    if (key == current || !ConfirmDraftReplace()) return;
+                    if (osd)
+                    {
+                        _cfg.OsdDesign = key;
+                        _cfg.OsdSavedActive = "";
+                    }
+                    else _cfg.SelectMediaPreset(key);
+                    _designDraft = new DesignDraft(_cfg);
+                    if (_status != null) _status.Text = T($"Design „{names[Array.IndexOf(keys, key)]}“ gewählt – mit „Speichern“ übernehmen",
+                        $"Design “{names[Array.IndexOf(keys, key)]}” chosen – click “Save” to keep it");
+                    RebuildDesignPage();
+                };
+                grid.Children.Add(tile);
+            }
+            return grid;
+        }
 
         /// <summary>
         /// „Design anpassen“ des Media-Flyouts: Vorlagen als Startpunkt, alle Bereiche in der Reihenfolge des Flyouts
@@ -2465,10 +2916,14 @@ namespace KnobFlyout.Settings
         /// <summary>Inhalt eines Reiters von „Design anpassen“ des Flyouts.</summary>
         private void AddMediaDraftTab(StackPanel page, AppConfig cfg, string tab)
         {
-            var editor = new MediaDesignEditor(cfg, _customExpanded, () => { }, RebuildDesignPage);
+            var editor = new MediaDesignEditor(cfg, _customExpanded, PreviewNow, RebuildDesignPage);
             switch (tab)
             {
+                case "design":
+                    page.Children.Add(DesignTiles(osd: false));
+                    break;
                 case "layout":
+                    page.Children.Add(editor.ZoomCard());
                     page.Children.Add(editor.Elements());
                     break;
                 case "colors":
@@ -2497,7 +2952,7 @@ namespace KnobFlyout.Settings
         /// <summary>Farben des Flyouts mit den Farbprofilen darüber.</summary>
         private UIElement MediaColorsWithPresets(AppConfig cfg)
         {
-            var editor = new MediaDesignEditor(cfg, _customExpanded, () => { }, RebuildDesignPage);
+            var editor = new MediaDesignEditor(cfg, _customExpanded, PreviewNow, RebuildDesignPage);
             var boxes = new Dictionary<string, TextBox>();
             var colors = new StackPanel();
             colors.Children.Add(editor.DesignColors(boxes));
@@ -2527,13 +2982,17 @@ namespace KnobFlyout.Settings
         /// <summary>Inhalt eines Reiters von „Design anpassen“ des OSD.</summary>
         private void AddOsdDraftTab(StackPanel page, AppConfig cfg, string tab)
         {
-            var editor = new OsdDesignEditor(cfg, () => { }, RebuildDesignPage);
+            var editor = new OsdDesignEditor(cfg, PreviewNow, RebuildDesignPage, expanded: _customExpanded);
             switch (tab)
             {
+                case "design":
+                    page.Children.Add(DesignTiles(osd: true));
+                    break;
                 case "opacity":
                     AddDraftOpacity(page, cfg, osd: true);
                     break;
                 case "layout":
+                    page.Children.Add(editor.ZoomCard());
                     page.Children.Add(SettingCard("\uE8E3", T("Ausrichtung aller Karten", "Alignment of all cards"), null, editor.AlignTabs(RebuildDesignPage))); // AlignCenter
                     var kinds = OsdDesignEditor.KindTabs(_osdKind, kind =>
                     {
@@ -2543,7 +3002,21 @@ namespace KnobFlyout.Settings
                     kinds.Margin = new Thickness(0, 0, 0, 10);
                     page.Children.Add(kinds);
                     page.Children.Add(editor.Elements(_osdKind));
-                    page.Children.Add(Hint(T("Oben in der Liste steht links auf der Karte. Der Schalter blendet ein Teil aus.", "The top of the list is on the left of the card. The switch hides a part.")));
+                    page.Children.Add(Hint(T("Oben in der Liste steht links auf der Karte. Der Schalter blendet ein Teil aus, aufgeklappt stellst du seine Größe ein.",
+                        "The top of the list is on the left of the card. The switch hides a part; expand it to set its size.")));
+                    if (_osdKind == OsdCardLayout.Volume && !_cfg.LiteMode)
+                    {
+                        // gilt für alle Designs, deshalb in den Einstellungen (Speichern-Knopf); der Entwurf zeigt es in der Vorschau
+                        var target = TargetOsdCombo(v =>
+                        {
+                            _cfg.TargetAppOsd = v;
+                            cfg.TargetAppOsd = v;
+                            _pages.Remove("profiles");
+                            RebuildDesignPage();
+                        });
+                        page.Children.Add(SettingCard("\uE73A", T("App im OSD wählen", "Choose the app in the OSD"),
+                            _cfg.TargetApp ? null : T("Wirkt mit „Nur eine App steuern“ (Profile & Apps)", "Takes effect with “Control only one app” (Profiles & apps)"), target));
+                    }
                     break;
                 case "colors":
                     page.Children.Add(ContentCard("\uE790", T("Farben", "Colors"), null, OsdColorsWithPresets(editor)));
@@ -2698,9 +3171,13 @@ namespace KnobFlyout.Settings
         {
             page.Children.Add(PageTitle(T("Hotkeys", "Shortcuts")));
 
+            page.Children.Add(Tab(T("Lautstärke", "Volume")));
             page.Children.Add(SectionTitle(T("Lautstärke", "Volume")));
             AddVolumeHotkeyCards(page);
+            page.Children.Add(SettingCard("", T("Hotkey: Maus-Modus ein/aus", "Hotkey: mouse mode on/off"), null,
+                BuildHotkeyCapture(_cfg.MouseModeHotkey, Shared<string>(v => _cfg.MouseModeHotkey = v))));
 
+            page.Children.Add(Tab(T("Profil", "Profile")));
             page.Children.Add(SectionTitle(T("Profil", "Profile")));
             page.Children.Add(ProfileHotkeyCard());
             page.Children.Add(SettingCard("\uE916", T("Haltedauer für Positionswechsel", "Hold time for position switch"), null,
@@ -2709,15 +3186,25 @@ namespace KnobFlyout.Settings
                 Toggle(_cfg.SnapRepeatFast, v => _cfg.SnapRepeatFast = v)));
             if (!_cfg.LiteMode) page.Children.Add(ProfileHotkeysCard(out _));
 
+            if (!_cfg.LiteMode)
+                page.Children.Add(SettingCard("\uE73A", T("Nächste App wählen", "Choose next app"), T("Bei „Nur eine App steuern“", "With “Control only one app”"),
+                    BuildHotkeyCapture(_cfg.TargetAppHotkey, Shared<string>(v => _cfg.TargetAppHotkey = v))));
+
+            page.Children.Add(Tab("Skip"));
             page.Children.Add(SectionTitle(T("Skip vor und zurück", "Skip forward and back")));
             AddSkipHotkeyCards(page);
 
+            page.Children.Add(Tab(T("Mediengesten", "Media gestures")));
             page.Children.Add(SectionTitle(T("Mediengesten", "Media gestures")));
+            page.Children.Add(PlayPauseShownCard());
             AddGestureCards(page);
             page.Children.Add(SettingCard("\uE916", T("Wie lange halten", "How long to hold"), null,
                 SliderControl(200, 2000, _cfg.MediaSwitchHoldMs, "0' ms'", v => _cfg.MediaSwitchHoldMs = (int)v, tick: 50)));
             page.Children.Add(SettingCard("\uE916", T("Zeit für zweimal drücken", "Time to press twice"), null,
                 SliderControl(150, 800, Math.Clamp(_cfg.MediaDoubleMs, 150, 800), "0' ms'", v => _cfg.MediaDoubleMs = (int)v, tick: 25)));
+
+            page.Children.Add(Tab(T("Eigene Hotkeys", "Custom hotkeys")));
+            AddCustomHotkeys(page);
         }
 
         /// <summary>Seiten, auf denen dieselben Hotkey-Einstellungen stehen.</summary>
@@ -2755,12 +3242,61 @@ namespace KnobFlyout.Settings
                 BuildHotkeyCapture(_cfg.MediaSkipBackHotkey, v => _cfg.MediaSkipBackHotkey = v)));
             page.Children.Add(SettingCard("\uE916", T("Skip-Weite", "Skip distance"), T("Gilt auch für die ±-Knöpfe im Flyout", "Also for the ± buttons in the flyout"),
                 SliderControl(5, 60, Math.Clamp(_cfg.MediaSkipSeconds, 5, 60), "0' s'", Shared<double>(v => _cfg.MediaSkipSeconds = (int)v), tick: 5)));
+            AddSkipHoldCards(page);
             page.Children.Add(SettingCard("\uE765", T("Skip-Hotkeys aktiv", "Skip keys enabled"), null,
                 Toggle(_cfg.MediaSkipHotkeysEnabled, Shared<bool>(v => _cfg.MediaSkipHotkeysEnabled = v))));
             page.Children.Add(SettingCard("\uE768", T("Skip nur bei Wiedergabe", "Skip only while playing"),
                 T("Spielt nichts (auch 10 s nach einer Pause), geht die Taste an die App im Vordergrund, z. B. ein Spiel. Aus: Skip wirkt immer.",
                   "When nothing plays (also 10 s after a pause), the key goes to the app in front, e.g. a game. Off: skip always works."),
                 Toggle(_cfg.MediaSkipOnlyPlaying, Shared<bool>(v => _cfg.MediaSkipOnlyPlaying = v))));
+            page.Children.Add(SkipExcludeCard());
+        }
+
+        /// <summary>
+        /// Apps ohne Skip (media_skip_exclude): ist eine davon das Ziel der Skip-Hotkeys (z. B. Spotify gewählt),
+        /// springen sie dort nicht, sondern lassen die Taste durch oder wechseln den Titel. Die ±-Knöpfe im Flyout bleiben.
+        /// Steht wie die Skip-Hotkeys auf Media-Flyout und Hotkeys.
+        /// </summary>
+        private Border SkipExcludeCard()
+        {
+            var notify = Shared<bool>(_ => { }); // die andere Seite zeigt beim Öffnen den neuen Stand
+            var rows = new StackPanel();
+            rows.Children.Add(OptionRow(T("Apps", "Apps"), SourceNameChips(_cfg.MediaSkipExclude, () => notify(true))));
+            rows.Children.Add(OptionRow(T("Skip-Hotkey bei diesen Apps", "Skip key for these apps"),
+                Segments(new[] { ("pass", T("Taste durchlassen", "Let the key through")), ("track", T("Titel wechseln", "Change track")) },
+                    _cfg.MediaSkipExcludeMode == "track" ? "track" : "pass", Shared<string>(v => _cfg.MediaSkipExcludeMode = v))));
+            return ExpanderCard("", T("Apps ohne Skip", "Apps without skip"),
+                T("Nur für die Skip-Hotkeys, die ±-Knöpfe im Flyout springen weiter", "Only for the skip keys, the ± buttons in the flyout still jump"), rows);
+        }
+
+        /// <summary>
+        /// Skip-Hotkey gedrückt halten: einmal (wie bisher), weiter skippen oder vorspulen (Tempo 2×/4×/8×, nur bei „Vorspulen“ zu sehen).
+        /// Seiten Media-Flyout und Hotkeys.
+        /// </summary>
+        private void AddSkipHoldCards(StackPanel page)
+        {
+            string[] keys = { "once", "repeat", "ff" };
+            var hold = Combo(220, Math.Max(0, Array.IndexOf(keys, _cfg.MediaSkipHold)),
+                T("Einmal skippen", "Skip once"), T("Weiter skippen", "Keep skipping"), T("Vorspulen", "Fast forward"));
+            var speedCard = SettingCard("\uEB9D", T("Tempo beim Vorspulen", "Fast-forward speed"), // Speedometer
+                T("Nur Skip vor im Browser, sonst weiter skippen", "Skip forward in the browser only, else keeps skipping"),
+                Segments(new[] { ("2", "2×"), ("4", "4×"), ("8", "8×") }, (_cfg.MediaSkipFfSpeed is 4 or 8 ? _cfg.MediaSkipFfSpeed : 2).ToString(),
+                    Shared<string>(v => _cfg.MediaSkipFfSpeed = int.Parse(v))));
+            // Tempo zeigen, wenn es gebraucht wird: beim Vorspulen und beim Vorspulen im Livestream
+            void ShowSpeed() => speedCard.Visibility = _cfg.MediaSkipHold == "ff" || _cfg.MediaSkipLive ? Visibility.Visible : Visibility.Collapsed;
+            ShowSpeed();
+            var setHold = Shared<string>(v => _cfg.MediaSkipHold = v);
+            hold.SelectionChanged += (_, _) =>
+            {
+                setHold(keys[Math.Max(0, hold.SelectedIndex)]);
+                ShowSpeed();
+            };
+            var setLive = Shared<bool>(v => _cfg.MediaSkipLive = v);
+            page.Children.Add(SettingCard("\uE765", T("Skip-Hotkey halten", "Holding a skip key"), null, hold));
+            // Livestream: „Skip vor“ halten springt zu Live, auf Live spult es vor (in jedem Modus; normale Videos wie eingestellt)
+            page.Children.Add(SettingCard("\uE93E", T("Livestream halten: zu Live, sonst vorspulen", "Live stream hold: go live, else fast-forward"), // Streaming
+                null, Toggle(_cfg.MediaSkipLive, v => { setLive(v); ShowSpeed(); })));
+            page.Children.Add(speedCard);
         }
 
         /// <summary>Medien-Gesten Nächster Titel / Quelle wechseln (Seiten Media-Flyout und Tastenkürzel).</summary>
@@ -2769,9 +3305,16 @@ namespace KnobFlyout.Settings
             page.Children.Add(BuildGestureCard("\uE893", T("Nächster Titel", "Next track"),
                 _cfg.MediaNextEnabled, _cfg.MediaNextKey, _cfg.MediaNextGesture,
                 v => _cfg.MediaNextEnabled = v, v => _cfg.MediaNextKey = v, v => _cfg.MediaNextGesture = v));
+            // Quelle wechseln: umschalten wie bisher oder nur wählen (die Play/Pause-Taste steuert danach die gewählte)
+            var mode = Combo(200, _cfg.MediaSwitchMode == "select" ? 1 : 0, T("Umschalten", "Switch over"), T("Nur wählen", "Select only"));
+            var setMode = Shared<string>(v => _cfg.MediaSwitchMode = v);
+            mode.SelectionChanged += (_, _) => setMode(mode.SelectedIndex == 1 ? "select" : "switch");
+            mode.ToolTip = T("Umschalten: alte Quelle pausieren, neue starten. Nur wählen: nichts pausieren, die Play/Pause-Taste steuert dann die gewählte Quelle.",
+                "Switch over: pause the old source, start the new one. Select only: nothing is paused, the Play/Pause key then controls the chosen source.");
             page.Children.Add(BuildGestureCard("\uE8AB", T("Quelle wechseln", "Switch source"),
                 _cfg.MediaSwitchEnabled, _cfg.MediaSwitchKey, _cfg.MediaSwitchGesture,
-                v => _cfg.MediaSwitchEnabled = v, v => _cfg.MediaSwitchKey = v, v => _cfg.MediaSwitchGesture = v));
+                v => _cfg.MediaSwitchEnabled = v, v => _cfg.MediaSwitchKey = v, v => _cfg.MediaSwitchGesture = v,
+                OptionRow(T("Beim Wechseln", "When switching"), mode)));
         }
 
         /// <summary>
@@ -2779,7 +3322,7 @@ namespace KnobFlyout.Settings
         /// (zweimal schnell drücken / lange halten) und Taste (leer = Play/Pause-Medientaste).
         /// </summary>
         private Border BuildGestureCard(string glyph, string title, bool enabled, string key, string gesture,
-            Action<bool> setEnabled, Action<string> setKey, Action<string> setGesture)
+            Action<bool> setEnabled, Action<string> setKey, Action<string> setGesture, UIElement? extra = null)
         {
             // Steht auf Medien und Hotkeys (Taste läuft über BuildHotkeyCapture, das selbst teilt).
             setEnabled = Shared(setEnabled);
@@ -2790,6 +3333,7 @@ namespace KnobFlyout.Settings
             body.Children.Add(OptionRow(T("Auslöser", "Trigger"), gestureCombo));
             body.Children.Add(OptionRow(T("Taste", "Key"),
                 BuildHotkeyCapture(key, setKey, emptyText: T("Play/Pause-Taste", "Play/Pause key"))));
+            if (extra != null) body.Children.Add(extra);
             return ExpanderCard(glyph, title, null, body, headerControl: Toggle(enabled, setEnabled));
         }
 
@@ -2799,10 +3343,18 @@ namespace KnobFlyout.Settings
             ("shuffle", T("Zufallswiedergabe", "Shuffle")),
             ("repeat", T("Wiederholen", "Repeat")),
             ("switch_source", T("Nächste Quelle", "Next source")),
+            ("sources_tabs", T("Browser-Videos einzeln an/aus", "Browser videos one by one on/off")),
+            ("switch_mode", T("Quelle wechseln: Umschalten/Nur wählen", "Switch source: switch/select only")),
+            ("sources_max", T("Höchstens 2/3/4 Quellen", "At most 2/3/4 sources")),
             ("keep", T("Dauerhaft anzeigen an/aus", "Keep on screen on/off")),
             ("bridge", T("Browser-Erweiterung an/aus", "Browser extension on/off")),
             ("skip_hotkeys", T("Skip-Hotkeys an/aus", "Skip keys on/off")),
             ("skip_playing", T("Skip nur bei Wiedergabe an/aus", "Skip only while playing on/off")),
+            ("skip_seconds", T("Skip-Weite", "Skip distance")),
+            ("skip_hold", T("Skip-Hotkey halten", "Holding a skip key")),
+            ("ff_speed", T("Tempo beim Vorspulen", "Fast-forward speed")),
+            ("duration", T("Anzeigedauer", "Duration")),
+            ("snap", T("Mit der Maus verschieben an/aus", "Drag with the mouse on/off")),
             ("pin", T("Angeheftet lassen (nicht ausblenden)", "Keep pinned (don't hide)")),
             ("save_position", T("Position speichern", "Save position")),
             ("next_position", T("Nächste Position", "Next position")),
@@ -2811,24 +3363,143 @@ namespace KnobFlyout.Settings
             ("close", T("Ausblenden", "Hide")),
         };
 
+        /// <summary>Kacheln des "…"-Menüs nach Gruppen (Reihenfolge wie MoreMenuOptions): Titel, Einträge (Key, Symbol, kurzer Name).</summary>
+        internal static (string Title, (string Key, string Glyph, string Label)[] Items)[] MoreMenuGroups() => new[]
+        {
+            (T("Wiedergabe", "Playback"), new[]
+            {
+                ("shuffle", "", T("Zufallswiedergabe", "Shuffle")),           // Shuffle
+                ("repeat", "", T("Wiederholen", "Repeat")),                    // RepeatAll
+                ("switch_source", "", T("Nächste Quelle", "Next source")),     // Switch
+            }),
+            (T("Quellen", "Sources"), new[]
+            {
+                ("sources_tabs", "", T("Browser-Videos einzeln", "Browser videos one by one")), // ViewAll
+                ("switch_mode", "", T("Quelle wechseln: Art", "Switch source: mode")),            // Sync
+                ("sources_max", "", T("Höchstens 2/3/4", "At most 2/3/4")),                     // BulletedList
+            }),
+            (T("Schalter im Menü", "Switches in the menu"), new[]
+            {
+                ("keep", "", T("Dauerhaft anzeigen", "Keep on screen")),       // Pin
+                ("bridge", "", T("Browser-Erweiterung", "Browser extension")), // Globe
+                ("skip_hotkeys", "", T("Skip-Hotkeys", "Skip keys")),          // Keyboard
+                ("skip_playing", "", T("Skip nur bei Wiedergabe", "Skip only while playing")), // Play
+            }),
+            (T("Skip und Anzeige", "Skip and display"), new[]
+            {
+                ("skip_seconds", "", T("Skip-Weite", "Skip distance")),                // Forward
+                ("skip_hold", "", T("Skip-Hotkey halten", "Holding a skip key")),    // Keyboard
+                ("ff_speed", "", T("Tempo beim Vorspulen", "Fast-forward speed")),   // Speedometer
+                ("duration", "", T("Anzeigedauer", "Duration")),                     // Stopwatch
+            }),
+            (T("Position", "Position"), new[]
+            {
+                ("snap", "", T("Mit der Maus verschieben", "Drag with the mouse")),   // Move
+                ("pin", "", T("Angeheftet lassen", "Keep pinned")),            // Pinned
+                ("save_position", "", T("Position speichern", "Save position")), // Save
+                ("next_position", "", T("Nächste Position", "Next position")), // Location
+                ("reset_position", "", T("Position zurücksetzen", "Reset position")), // Refresh
+            }),
+            (T("Fenster", "Window"), new[]
+            {
+                ("settings", "", T("Einstellungen öffnen", "Open settings")),  // Settings
+                ("close", "", T("Ausblenden", "Hide")),                        // ChromeClose
+            }),
+        };
+
         private UIElement BuildMoreMenuOptions()
         {
             var panel = new StackPanel();
             panel.Children.Add(OptionRow(T("Rechtsklick aufs Flyout öffnet das Menü", "Right-clicking the flyout opens the menu"),
                 Toggle(_cfg.MediaRightClickMenu, v => _cfg.MediaRightClickMenu = v)));
-            panel.Children.Add(new Border { Height = 1, Background = CardBorder, Margin = new Thickness(0, 6, 0, 6) });
-            var options = MoreMenuOptions();
-            foreach (var (key, label) in options)
+            int[] hideAfter = { 0, 3000, 5000, 10000 };
+            panel.Children.Add(OptionRow(T("Ausblenden, wenn die Maus weg ist", "Hide when the mouse is away"),
+                Segments(new[] { ("0", T("Nie", "Never")), ("3000", "3 s"), ("5000", "5 s"), ("10000", "10 s") },
+                    (hideAfter.Contains(_cfg.MediaMenuAutoHideMs) ? _cfg.MediaMenuAutoHideMs : 5000).ToString(),
+                    v => _cfg.MediaMenuAutoHideMs = int.Parse(v))));
+            panel.Children.Add(new Border { Height = 1, Background = CardBorder, Margin = new Thickness(0, 8, 0, 10) });
+            panel.Children.Add(new TextBlock { Text = T("Einträge im Menü", "Items in the menu"), Foreground = Fg, FontSize = 14, Margin = new Thickness(0, 0, 0, 2) });
+            var order = MoreMenuOptions().Select(o => o.Key).ToArray();
+            panel.Children.Add(MoreMenuTiles(_cfg.MediaMoreItems.ToList(), (key, on) =>
             {
-                panel.Children.Add(OptionRow(label, Toggle(_cfg.MediaMoreItems.Contains(key), on =>
+                _cfg.MediaMoreItems.Remove(key);
+                if (on) _cfg.MediaMoreItems.Add(key);
+                // Feste Reihenfolge wie im Menü, unabhängig von der Klick-Reihenfolge.
+                _cfg.MediaMoreItems = order.Where(_cfg.MediaMoreItems.Contains).ToList();
+            }));
+            return panel;
+        }
+
+        /// <summary>
+        /// Einträge des "…"-Menüs als Kacheln nach Gruppen (Einstellungen und Tutorial). compact = schmale Spalte im Tutorial:
+        /// vier gleich breite Kacheln je Reihe, kleiner, damit die Seite ohne Scrollen passt.
+        /// </summary>
+        internal static StackPanel MoreMenuTiles(IReadOnlyCollection<string> shown, Action<string, bool> set, bool compact = false)
+        {
+            var panel = new StackPanel();
+            bool first = true;
+            foreach (var (title, items) in MoreMenuGroups())
+            {
+                panel.Children.Add(new TextBlock
                 {
-                    _cfg.MediaMoreItems.Remove(key);
-                    if (on) _cfg.MediaMoreItems.Add(key);
-                    // Feste Reihenfolge wie im Menü, unabhängig von der Klick-Reihenfolge.
-                    _cfg.MediaMoreItems = options.Select(o => o.Key).Where(_cfg.MediaMoreItems.Contains).ToList();
-                })));
+                    Text = title, Foreground = SubFg, FontSize = compact ? 11 : 12, FontWeight = FontWeights.SemiBold,
+                    Margin = compact ? new Thickness(0, first ? 0 : 4, 0, 4) : new Thickness(0, 10, 0, 6),
+                });
+                first = false;
+                Panel tiles = compact ? new System.Windows.Controls.Primitives.UniformGrid { Columns = 4 } : new WrapPanel();
+                foreach (var (key, glyph, label) in items)
+                    tiles.Children.Add(MoreMenuTile(glyph, label, shown.Contains(key), on => set(key, on), compact));
+                panel.Children.Add(tiles);
             }
             return panel;
+        }
+
+        /// <summary>Kachel für einen Eintrag des "…"-Menüs: Symbol + Name, an = Akzent mit Häkchen, Klick schaltet.</summary>
+        private static Border MoreMenuTile(string glyph, string label, bool on, Action<bool> set, bool compact)
+        {
+            var icon = new TextBlock { Text = glyph, FontFamily = IconFont, FontSize = compact ? 15 : 18, HorizontalAlignment = HorizontalAlignment.Center };
+            var text = new TextBlock
+            {
+                Text = label, FontSize = compact ? 10.5 : 11, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
+                HorizontalAlignment = HorizontalAlignment.Center, Margin = compact ? new Thickness(3, 3, 3, 0) : new Thickness(4, 5, 4, 0),
+            };
+            var check = new TextBlock
+            {
+                Text = "", FontFamily = IconFont, FontSize = 10, Foreground = Brushes.White, // CheckMark
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 6, 0),
+            };
+            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            stack.Children.Add(icon);
+            stack.Children.Add(text);
+            var grid = new Grid();
+            grid.Children.Add(stack);
+            grid.Children.Add(check);
+            var tile = new Border
+            {
+                Width = compact ? double.NaN : 112, Height = compact ? 54 : 70, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
+                Margin = compact ? new Thickness(0, 0, 6, 6) : new Thickness(0, 0, 8, 8), Cursor = System.Windows.Input.Cursors.Hand, Child = grid,
+                ToolTip = T("Klicken: im Menü zeigen oder ausblenden", "Click to show or hide in the menu"),
+            };
+            System.Windows.Automation.AutomationProperties.SetName(tile, label);
+            void Apply()
+            {
+                tile.Background = on ? Accent : FieldBg;
+                tile.BorderBrush = on ? Accent : FieldBorder;
+                icon.Foreground = text.Foreground = on ? Brushes.White : SubFg;
+                check.Visibility = on ? Visibility.Visible : Visibility.Hidden;
+            }
+            Apply();
+            tile.MouseEnter += (_, _) => { if (!on) Motion.Fade(tile, HoverBg); };
+            tile.MouseLeave += (_, _) => { if (!on) Motion.Fade(tile, FieldBg); };
+            tile.MouseLeftButtonDown += (_, e) => e.Handled = true;
+            tile.MouseLeftButtonUp += (_, e) =>
+            {
+                on = !on;
+                Apply();
+                set(on);
+                e.Handled = true;
+            };
+            return tile;
         }
 
         // ══════════════════════════════════════════════════════════════════
@@ -2944,7 +3615,7 @@ namespace KnobFlyout.Settings
             ScreenTilePicker? snapBoth = null;
             DualTilePicker? snapDual = null;
             Action refreshSnapMarks = () => { };
-            Action showChosen = () => { }; // Klick auf eine Kachel: kurz anzeigen
+            Action<bool?> onTile = _ => { }; // Klick auf eine Kachel (true = OSD, false = Flyout, null = beide zusammen)
 
             // Neue Snap-Position per Kacheln statt Ziehen: getrennt je OSD und Media-Flyout, zusammen eine für den Block.
             void BuildSnapChoice()
@@ -2954,19 +3625,22 @@ namespace KnobFlyout.Settings
                 snapDual = null;
                 if (_cfg.OsdLayout == "combined")
                 {
-                    snapBoth = new ScreenTilePicker(monitors, "", "top_right", allowCustom: false, width: 300, maxScreenHeight: 190);
-                    snapBoth.Changed += () => showChosen();
-                    snapChoiceHost.Children.Add(Labeled(T("OSD und Media-Flyout", "OSD and media flyout"), snapBoth));
+                    snapBoth = new ScreenTilePicker(monitors, "", "custom", allowCustom: false, width: 330, maxScreenHeight: 200);
+                    snapBoth.HideMonitorChoice(); // Bildschirme als Knöpfe darüber
+                    snapBoth.Changed += () => onTile(null);
+                    snapChoiceHost.Children.Add(snapBoth);
                 }
                 else
                 {
-                    snapDual = new DualTilePicker(monitors, "", "top_right", "", "top_center", allowCustom: false);
-                    snapDual.Changed += _ => showChosen();
-                    snapChoiceHost.Children.Add(Labeled(T("Linksklick: Flyout · Rechtsklick: OSD", "Left click: flyout · Right click: OSD"), snapDual));
+                    snapDual = new DualTilePicker(monitors, "", "custom", "", "custom", width: 330, maxScreenHeight: 200, allowCustom: false);
+                    snapDual.HideMonitorChoice(); // Bildschirme als Knöpfe darüber
+                    snapDual.Changed += osd => onTile(osd);
+                    snapChoiceHost.Children.Add(snapDual);
                 }
                 refreshSnapMarks();
             }
 
+            page.Children.Add(Tab(T("Platz", "Place")));
             page.Children.Add(SectionTitle(T("Anordnung", "Arrangement")));
             var arrangeCombo = Combo(240, ArrangementIndex(_cfg),
                 T("Getrennt", "Separate"),
@@ -2999,90 +3673,25 @@ namespace KnobFlyout.Settings
             test.Click += (_, _) => RunPositionTest(null, null);
             page.Children.Add(SettingCard("\uE768", T("Position testen", "Test position"), null, test));
 
+            page.Children.Add(Tab(T("Verschieben", "Moving")));
             page.Children.Add(SectionTitle(T("Verschieben", "Moving")));
             page.Children.Add(SettingCard("\uE7C2", T("Mit der Maus verschieben", "Drag with the mouse"), null,
                 Toggle(_cfg.SnapEnabled, v => _cfg.SnapEnabled = v)));
 
-            // Gespeicherte Positionen (Snap-Punkte)
+            // ── Gespeicherte Positionen (Snap-Punkte): oben „+ Neue Position“ und die Nummern, darunter die Bildschirme als Knöpfe
+            // (leuchten, wo die gewählte Position liegt) und die Kacheln. Keine Eingabefelder. Ist nichts gewählt, legt der erste
+            // Klick auf eine Kachel die nächste Nummer an. Klick auf eine Nummer zeigt die Position kurz auf dem Bildschirm.
             var snapBody = new StackPanel();
-            int selectedSnap = _cfg.SnapPositions.Count > 0 ? 0 : -1;
+            int selectedSnap = -1;
+            bool pendingNew = false; // „+ Neue Position“ gedrückt: der nächste Kachel-Klick legt sie an
             var numbers = new WrapPanel { Margin = new Thickness(0, 0, -6, 4) };
-            var removeBtn = Btn(T("Entfernen", "Remove"));
-            var testSnap = Btn(T("Testen", "Test"));
-            testSnap.ToolTip = T("Ausgewählte Position kurz anzeigen", "Briefly show the selected position");
-            var noSnaps = new TextBlock { Text = T("Noch keine gespeicherten Positionen", "No saved positions yet"), Foreground = SubFg, FontSize = 12, Margin = new Thickness(0, 0, 0, 6) };
-
-            // Nummern der gespeicherten Positionen (Auswahl für Testen/Entfernen) und ihre Beschriftungen in den Kacheln
-            void RenderSnaps()
-            {
-                numbers.Children.Clear();
-                var points = _cfg.SnapPositions;
-                if (selectedSnap >= points.Count) selectedSnap = points.Count - 1;
-                for (int i = 0; i < points.Count; i++)
-                {
-                    int index = i;
-                    var sp = points[i];
-                    bool known = sp.OsdTile != null || sp.MediaTile != null;
-                    var chip = Chip(known ? $"{i + 1}" : T($"{i + 1} (eigene Position)", $"{i + 1} (own position)"), i == selectedSnap, () =>
-                    {
-                        selectedSnap = index;
-                        RenderSnaps();
-                    }, check: true);
-                    chip.ToolTip = FormatSnapPoint(sp);
-                    chip.Margin = new Thickness(0, 0, 6, 6);
-                    numbers.Children.Add(chip);
-                }
-                noSnaps.Visibility = points.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                removeBtn.IsEnabled = testSnap.IsEnabled = selectedSnap >= 0;
-                refreshSnapMarks();
-            }
-            refreshSnapMarks = () =>
-            {
-                var points = _cfg.SnapPositions;
-                if (snapDual != null)
-                {
-                    var marks = new List<(string, string, string)>();
-                    for (int i = 0; i < points.Count; i++)
-                    {
-                        if (points[i].OsdTile is { } ot) marks.Add((ot, points[i].OsdDevice ?? "", $"{i + 1} OSD"));
-                        if (points[i].MediaTile is { } mt) marks.Add((mt, points[i].MediaDevice ?? "", $"{i + 1} Flyout"));
-                    }
-                    snapDual.SetMarks(marks);
-                }
-                snapBoth?.SetMarks(points.Select((sp, i) => (sp.MediaTile ?? sp.OsdTile, sp.MediaDevice ?? sp.OsdDevice ?? "", $"{i + 1}"))
-                    .Where(m => m.Item1 != null).Select(m => (m.Item1!, m.Item2, m.Item3)));
-            };
-
-            removeBtn.Click += (_, _) =>
-            {
-                if (selectedSnap < 0 || selectedSnap >= _cfg.SnapPositions.Count) return;
-                _cfg.SnapPositions.RemoveAt(selectedSnap);
-                RenderSnaps();
-            };
-            testSnap.Click += (_, _) =>
-            {
-                int i = selectedSnap;
-                if (i < 0 || i >= _cfg.SnapPositions.Count) return;
-                var sp = _cfg.SnapPositions[i];
-                bool hasMedia = sp.MediaX.HasValue && sp.MediaY.HasValue;
-                // Wie im Snap-Zyklus: mit eigener Flyout-Position stehen beide unabhängig.
-                var tmp = CloneConfig(_cfg);
-                tmp.SnapIndependent = hasMedia && tmp.OsdLayout == "combined";
-                RunPositionTest(new Point(sp.X, sp.Y), hasMedia ? new Point(sp.MediaX!.Value, sp.MediaY!.Value) : null, tmp);
-            };
-
-            snapBody.Children.Add(noSnaps);
-            snapBody.Children.Add(numbers);
-            var snapButtons = Row(testSnap, removeBtn);
-            snapButtons.Margin = new Thickness(0, 0, 0, 8);
-            snapBody.Children.Add(snapButtons);
+            var screens = new WrapPanel { Margin = new Thickness(0, 4, 0, 6) };
+            var removeBtn = Btn(T("Löschen", "Delete"));
+            var takeCurrent = Btn(T("Aktuelle Position übernehmen", "Use current position"));
+            takeCurrent.ToolTip = T("Die Stelle, an die OSD und Flyout mit der Maus gezogen wurden", "The spot the OSD and flyout were dragged to with the mouse");
 
             BuildSnapChoice();
 
-            // Wie bei den Platz-Voreinstellungen berechnen (inkl. Bildschirmrand und Überlappung). Getrennt am
-            // gleichen Platz: Flyout bleibt dort, OSD bündig (gleiche X) darunter bzw. darüber. Zusammen: angehängt
-            // wie im Betrieb. Als Höhe die echte Flyout-Höhe plus Platz für die Quellen-Leiste, damit sich beide
-            // später nicht überdecken. Der Snap-Punkt setzt beide später genau dorthin (snap_independent).
             (Rect Osd, Rect Media, AppConfig Cfg) ChosenLayout()
             {
                 var tmp = CloneConfig(_cfg);
@@ -3108,76 +3717,211 @@ namespace KnobFlyout.Settings
                 return (o, m, tmp);
             }
 
-            var addChosen = Btn(T("Hinzufügen", "Add"));
-            addChosen.Click += (_, _) =>
+            // Bildschirm, auf dem ein Teil einer Position liegt (gespeicherter Bildschirm, sonst der unter dem Punkt)
+            string? DeviceOf(string? device, string? tile, int? x, int? y)
+            {
+                if (tile != null && tile != "custom") return device ?? "";
+                if (x == null || y == null) return null;
+                var m = monitors.FirstOrDefault(mon => mon.Work.Contains(new Point(x.Value, y.Value)));
+                return m == null ? null : m.Primary ? "" : m.Device;
+            }
+            bool SameDevice(string? a, MonitorArea m) => a != null && (a == m.Device || (a == "" && m.Primary));
+            string ShownDevice() => snapDual?.Shown ?? snapBoth?.Device ?? "";
+
+            void RenderScreens()
+            {
+                screens.Children.Clear();
+                SnapPosition? sp = selectedSnap >= 0 && selectedSnap < _cfg.SnapPositions.Count ? _cfg.SnapPositions[selectedSnap] : null;
+                string? osdDev = sp == null ? null : DeviceOf(sp.OsdDevice, sp.OsdTile, sp.X, sp.Y);
+                string? flyDev = sp == null ? null : DeviceOf(sp.MediaDevice, sp.MediaTile, sp.MediaX, sp.MediaY);
+                for (int i = 0; i < monitors.Count; i++)
+                {
+                    var m = monitors[i];
+                    bool shown = SameDevice(ShownDevice(), m);
+                    bool osdHere = SameDevice(osdDev, m), flyHere = SameDevice(flyDev, m);
+                    var text = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
+                    text.Children.Add(new TextBlock { Text = T($"Bildschirm {i + 1}", $"Screen {i + 1}") + (m.Primary ? " ★" : ""), FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = shown ? Brushes.White : Fg });
+                    text.Children.Add(new TextBlock { Text = $"{m.PixelWidth} × {m.PixelHeight}", FontSize = 11, Foreground = shown ? Brushes.White : SubFg });
+                    var content = new StackPanel { Orientation = Orientation.Horizontal };
+                    content.Children.Add(new TextBlock { Text = "\uE7F4", FontFamily = IconFont, FontSize = 14, Foreground = shown ? Brushes.White : Fg, VerticalAlignment = VerticalAlignment.Center });
+                    content.Children.Add(text);
+                    var glow = flyHere ? DualTilePicker.FlyoutColor : DualTilePicker.OsdColor;
+                    var button = new Border
+                    {
+                        Padding = new Thickness(10, 6, 12, 6), CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 8, 6), Cursor = System.Windows.Input.Cursors.Hand,
+                        Background = shown ? Accent : FieldBg, BorderThickness = new Thickness(osdHere || flyHere ? 2 : 1),
+                        BorderBrush = osdHere || flyHere ? new SolidColorBrush(glow) : FieldBorder, Child = content,
+                        ToolTip = osdHere && flyHere ? T("Hier liegen OSD und Flyout", "OSD and flyout are here") : osdHere ? T("Hier liegt das OSD", "The OSD is here")
+                            : flyHere ? T("Hier liegt das Flyout", "The flyout is here") : null,
+                    };
+                    if (osdHere || flyHere) button.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = glow, BlurRadius = 14, ShadowDepth = 0, Opacity = 0.9 };
+                    string device = m.Primary ? "" : m.Device;
+                    button.MouseLeftButtonUp += (_, _) =>
+                    {
+                        snapDual?.ShowMonitor(device);
+                        snapBoth?.ShowMonitor(device);
+                        RenderScreens();
+                    };
+                    screens.Children.Add(button);
+                }
+            }
+
+            // Kacheln zeigen die gewählte Position (bei eigener Position ohne Kachel: keine)
+            void LoadSelected()
+            {
+                SnapPosition? sp = selectedSnap >= 0 && selectedSnap < _cfg.SnapPositions.Count ? _cfg.SnapPositions[selectedSnap] : null;
+                snapDual?.SetOsd(sp?.OsdTile ?? "custom", sp?.OsdDevice ?? "");
+                snapDual?.SetMedia(sp?.MediaTile ?? "custom", sp?.MediaDevice ?? "");
+                snapBoth?.Set(sp?.MediaTile ?? sp?.OsdTile ?? "custom", sp?.MediaDevice ?? sp?.OsdDevice ?? "");
+                if (sp != null && (DeviceOf(sp.MediaDevice, sp.MediaTile, sp.MediaX, sp.MediaY) ?? DeviceOf(sp.OsdDevice, sp.OsdTile, sp.X, sp.Y)) is { } dev)
+                {
+                    snapDual?.ShowMonitor(dev);
+                    snapBoth?.ShowMonitor(dev);
+                }
+            }
+
+            void ShowPoint(SnapPosition sp)
+            {
+                // Teile mit Kachel frisch aus Kachel + Bildschirm, wie beim Durchschalten (SnapPoints)
+                var tmp = CloneConfig(_cfg);
+                var (osdAt, mediaAt) = SnapPoints.Resolve(tmp, sp, SnapPoints.HasTile(sp) ? SnapPoints.MediaHeight(tmp) : 0);
+                tmp.SnapIndependent = mediaAt != null && tmp.OsdLayout == "combined"; // beide genau an den berechneten Stellen
+                RunPositionTest(osdAt, mediaAt, tmp);
+            }
+
+            void RenderSnaps()
+            {
+                numbers.Children.Clear();
+                var points = _cfg.SnapPositions;
+                if (selectedSnap >= points.Count) selectedSnap = points.Count - 1;
+                var add = Chip(T("+ Neue Position", "+ New position"), pendingNew, () =>
+                {
+                    pendingNew = true;
+                    selectedSnap = -1;
+                    LoadSelected();
+                    RenderSnaps();
+                });
+                add.BorderBrush = Accent;
+                add.Margin = new Thickness(0, 0, 6, 6);
+                numbers.Children.Add(add);
+                for (int i = 0; i < points.Count; i++)
+                {
+                    int index = i;
+                    var sp = points[i];
+                    bool known = sp.OsdTile != null || sp.MediaTile != null;
+                    var chip = Chip(known ? $"{i + 1}" : T($"{i + 1} (eigene Position)", $"{i + 1} (own position)"), i == selectedSnap, () =>
+                    {
+                        selectedSnap = index;
+                        pendingNew = false;
+                        LoadSelected();
+                        RenderSnaps();
+                        ShowPoint(_cfg.SnapPositions[index]); // kurz auf dem Bildschirm zeigen
+                    }, check: true);
+                    chip.ToolTip = FormatSnapPoint(sp);
+                    chip.Margin = new Thickness(0, 0, 6, 6);
+                    numbers.Children.Add(chip);
+                }
+                if (pendingNew)
+                    numbers.Children.Add(new TextBlock { Text = T($"Position {points.Count + 1}: Kachel anklicken", $"Position {points.Count + 1}: click a tile"),
+                        Foreground = SubFg, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 6) });
+                removeBtn.IsEnabled = selectedSnap >= 0;
+                removeBtn.Content = selectedSnap >= 0 ? T($"Position {selectedSnap + 1} löschen", $"Delete position {selectedSnap + 1}") : T("Löschen", "Delete");
+                refreshSnapMarks();
+                RenderScreens();
+            }
+
+            refreshSnapMarks = () =>
+            {
+                var points = _cfg.SnapPositions;
+                if (snapDual != null)
+                {
+                    var marks = new List<(string, string, string)>();
+                    for (int i = 0; i < points.Count; i++)
+                    {
+                        if (i == selectedSnap) continue; // die gewählte zeigen die Kacheln selbst
+                        if (points[i].OsdTile is { } ot) marks.Add((ot, points[i].OsdDevice ?? "", $"{i + 1} OSD"));
+                        if (points[i].MediaTile is { } mt) marks.Add((mt, points[i].MediaDevice ?? "", $"{i + 1} Flyout"));
+                    }
+                    snapDual.SetMarks(marks);
+                }
+                snapBoth?.SetMarks(points.Select((sp, i) => (sp.MediaTile ?? sp.OsdTile, sp.MediaDevice ?? sp.OsdDevice ?? "", $"{i + 1}", i))
+                    .Where(m => m.Item1 != null && m.i != selectedSnap).Select(m => (m.Item1!, m.Item2, m.Item3)));
+            };
+
+            // Klick auf eine Kachel: gewählte Position ändern, sonst die nächste Nummer anlegen; danach kurz zeigen
+            onTile = part =>
             {
                 var (osd, media, chosen) = ChosenLayout();
-                // Media-Position immer mit speichern: wirkt bei "Getrennt" und "OSD unter/über dem Media";
-                // hängt das Flyout am OSD, wird sie ignoriert.
-                var point = new SnapPosition
+                if (selectedSnap < 0 || selectedSnap >= _cfg.SnapPositions.Count)
                 {
-                    X = (int)Math.Round(osd.X), Y = (int)Math.Round(osd.Y),
-                    MediaX = (int)Math.Round(media.X), MediaY = (int)Math.Round(media.Y),
-                    OsdTile = chosen.OsdCornerPreset, OsdDevice = chosen.OsdMonitor,
-                    MediaTile = chosen.MediaCornerPreset, MediaDevice = chosen.MediaMonitor,
-                };
-                _cfg.SnapPositions.Add(point);
-                selectedSnap = _cfg.SnapPositions.Count - 1;
+                    _cfg.SnapPositions.Add(new SnapPosition());
+                    selectedSnap = _cfg.SnapPositions.Count - 1;
+                    Logger.Info($"Gespeicherte Position {selectedSnap + 1} angelegt (Einstellungen)");
+                }
+                pendingNew = false;
+                var sp = _cfg.SnapPositions[selectedSnap];
+                // Teil ohne Kachel (eigene Position) behält seine Stelle; Flyout-Position immer mit speichern (wirkt bei „Getrennt“
+                // und „OSD unter/über dem Flyout“; hängt das Flyout am OSD, wird sie ignoriert)
+                if (chosen.OsdCornerPreset != "custom" || sp.OsdTile == null && sp.X == 0 && sp.Y == 0)
+                {
+                    sp.X = (int)Math.Round(osd.X); sp.Y = (int)Math.Round(osd.Y);
+                    sp.OsdTile = chosen.OsdCornerPreset == "custom" ? null : chosen.OsdCornerPreset;
+                    sp.OsdDevice = chosen.OsdCornerPreset == "custom" ? null : chosen.OsdMonitor;
+                }
+                if (chosen.MediaCornerPreset != "custom" || sp.MediaX == null)
+                {
+                    sp.MediaX = (int)Math.Round(media.X); sp.MediaY = (int)Math.Round(media.Y);
+                    sp.MediaTile = chosen.MediaCornerPreset == "custom" ? null : chosen.MediaCornerPreset;
+                    sp.MediaDevice = chosen.MediaCornerPreset == "custom" ? null : chosen.MediaMonitor;
+                }
+                RenderSnaps();
+                RunPositionTest(osd.TopLeft, media.TopLeft, chosen);
+            };
+
+            removeBtn.Click += (_, _) =>
+            {
+                if (selectedSnap < 0 || selectedSnap >= _cfg.SnapPositions.Count) return;
+                _cfg.SnapPositions.RemoveAt(selectedSnap);
+                selectedSnap = -1;
+                LoadSelected();
                 RenderSnaps();
             };
-            var testChosen = Btn(T("Testen", "Test"));
-            testChosen.ToolTip = T("Auswahl vor dem Hinzufügen kurz anzeigen", "Briefly show the choice before adding it");
-            showChosen = () =>
-            {
-                var (osd, media, tmp) = ChosenLayout();
-                RunPositionTest(osd.TopLeft, media.TopLeft, tmp);
-            };
-            testChosen.Click += (_, _) => showChosen();
-
-            RenderSnaps();
-            var chosenButtons = Inline(testChosen, addChosen);
-            chosenButtons.Margin = new Thickness(0, 8, 0, 4);
-            var byTile = new StackPanel();
-            byTile.Children.Add(snapChoiceHost);
-            byTile.Children.Add(chosenButtons);
-
-            // Eigene Position: die Stelle, an die OSD und Flyout mit der Maus gezogen wurden
-            var addCurrent = Btn(T("Aktuelle Position speichern", "Save current position"));
-            addCurrent.HorizontalAlignment = HorizontalAlignment.Left;
-            addCurrent.Click += (_, _) =>
+            takeCurrent.Click += (_, _) =>
             {
                 // frisch von der Platte: dort steht, wohin zuletzt gezogen wurde
-                _cfg.SnapPositions.Add(OsdManager.CurrentSnapPoint(ConfigManager.Load()));
-                selectedSnap = _cfg.SnapPositions.Count - 1;
+                var current = OsdManager.CurrentSnapPoint(ConfigManager.Load());
+                if (selectedSnap >= 0 && selectedSnap < _cfg.SnapPositions.Count)
+                {
+                    current.Id = _cfg.SnapPositions[selectedSnap].Id;
+                    _cfg.SnapPositions[selectedSnap] = current;
+                }
+                else
+                {
+                    _cfg.SnapPositions.Add(current);
+                    selectedSnap = _cfg.SnapPositions.Count - 1;
+                }
+                pendingNew = false;
+                LoadSelected();
                 RenderSnaps();
             };
-            var byHand = new StackPanel();
-            byHand.Children.Add(Hint(T("Vorher OSD und Flyout mit der Maus an die Stelle ziehen („Mit der Maus verschieben“ an).",
-                "First drag the OSD and flyout to the spot with the mouse (“Drag with the mouse” on).")));
-            byHand.Children.Add(addCurrent);
 
-            var newHost = new ContentControl { Focusable = false, Margin = new Thickness(0, 6, 0, 0) };
-            void ShowSnapTab()
+            snapBody.Children.Add(numbers);
+            snapBody.Children.Add(screens);
+            snapBody.Children.Add(snapChoiceHost);
+            snapBody.Children.Add(new TextBlock
             {
-                newHost.Content = _snapTab == "own" ? byHand : byTile;
-            }
-            // Segments markiert die Auswahl nicht selbst um: bei jedem Wechsel neu bauen
-            var tabsHost = new ContentControl { Focusable = false, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 0) };
-            void BuildSnapTabs()
-            {
-                tabsHost.Content = Segments(new[] { ("tile", T("Per Kachel", "By tile")), ("own", T("Eigene Position", "Own position")) }, _snapTab, key =>
-                {
-                    _snapTab = key;
-                    BuildSnapTabs();
-                    ShowSnapTab();
-                });
-            }
-            BuildSnapTabs();
-            ShowSnapTab();
-            snapBody.Children.Add(tabsHost);
-            snapBody.Children.Add(newHost);
+                Text = _cfg.OsdLayout == "combined" ? T("Klick zeigt die Position kurz auf dem Bildschirm", "A click briefly shows the position on screen")
+                    : T("Linksklick = Flyout · Rechtsklick = OSD · Klick zeigt die Position kurz auf dem Bildschirm", "Left click = flyout · Right click = OSD · A click briefly shows the position on screen"),
+                Foreground = SubFg, FontSize = 12, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap,
+            });
+            var snapButtons = Row(removeBtn, takeCurrent);
+            snapButtons.Margin = new Thickness(0, 10, 0, 4);
+            snapBody.Children.Add(snapButtons);
+            LoadSelected();
+            RenderSnaps();
             page.Children.Add(ExpanderCard("\uE81D", T("Gespeicherte Positionen", "Saved positions"), T("Wechseln: „Profil wechseln“ halten", "Switch: hold “Switch profile”"), snapBody));
 
+            page.Children.Add(Tab(T("Erweitert", "Advanced")));
             page.Children.Add(SectionTitle(T("Erweitert", "Advanced")));
 
             // Manuelle Anker-Position
@@ -3276,12 +4020,9 @@ namespace KnobFlyout.Settings
             secret.TextChanged += (_, _) => _cfg.SpotifyClientSecret = secret.Text.Trim();
             body.Children.Add(secret);
 
-            var status = new TextBlock
-            {
-                Text = _spotify.HasToken ? T("✅ Verbunden", "✅ Connected") : T("❌ Nicht verbunden", "❌ Not connected"),
-                Foreground = _spotify.HasToken ? FromHex("#4ade80") : FromHex("#f87171"),
-                Margin = new Thickness(0, 4, 0, 8),
-            };
+            var status = new StatusText { Margin = new Thickness(0, 4, 0, 8) };
+            if (_spotify.HasToken) status.Set(StatusKind.Ok, T("Verbunden", "Connected"));
+            else status.Set(StatusKind.Error, T("Nicht verbunden", "Not connected"));
             body.Children.Add(status);
 
             var connectBtn = AccentBtn(T("Verbinden", "Connect"), 130);
@@ -3297,8 +4038,7 @@ namespace KnobFlyout.Settings
                 var csec = secret.Text.Trim();
                 if (cid.Length == 0 || csec.Length == 0)
                 {
-                    status.Text = "⚠️ " + T("Zuerst Client ID & Secret eingeben.", "Enter Client ID & Secret first.");
-                    status.Foreground = FromHex("#f87171");
+                    status.Set(StatusKind.Warning, T("Zuerst Client ID & Secret eingeben.", "Enter Client ID & Secret first."));
                     return;
                 }
 
@@ -3306,14 +4046,12 @@ namespace KnobFlyout.Settings
                 _cfg.SpotifyClientSecret = csec;
                 ConfigManager.Save(_cfg);
 
-                status.Text = "⏳ " + T("Verbinde – Browser öffnet sich …", "Connecting – browser opens …");
-                status.Foreground = FromHex("#facc15");
+                status.Set(StatusKind.Busy, T("Verbinde – Browser öffnet sich …", "Connecting – browser opens …"));
                 connectBtn.IsEnabled = false;
                 try
                 {
                     var (ok, message) = await _spotify.ConnectAsync(cid, csec);
-                    status.Text = (ok ? "✅ " : "❌ ") + message;
-                    status.Foreground = FromHex(ok ? "#4ade80" : "#f87171");
+                    status.Set(ok ? StatusKind.Ok : StatusKind.Error, message);
                 }
                 finally
                 {
@@ -3324,14 +4062,12 @@ namespace KnobFlyout.Settings
             // Testen: Token holen (bei Bedarf erneuern) und das Konto abfragen – zeigt, ob Verbinden/Erneuern wirklich klappt.
             testBtn.Click += async (_, _) =>
             {
-                status.Text = "⏳ " + T("Teste …", "Testing …");
-                status.Foreground = FromHex("#facc15");
+                status.Set(StatusKind.Busy, T("Teste …", "Testing …"));
                 testBtn.IsEnabled = false;
                 try
                 {
                     var (ok, message) = await _spotify.TestAsync(_cfg);
-                    status.Text = (ok ? "✅ " : "❌ ") + message;
-                    status.Foreground = FromHex(ok ? "#4ade80" : "#f87171");
+                    status.Set(ok ? StatusKind.Ok : StatusKind.Error, message);
                 }
                 finally
                 {
@@ -3342,8 +4078,7 @@ namespace KnobFlyout.Settings
             disconnectBtn.Click += (_, _) =>
             {
                 _spotify.Disconnect();
-                status.Text = T("❌ Nicht verbunden", "❌ Not connected");
-                status.Foreground = FromHex("#f87171");
+                status.Set(StatusKind.Error, T("Nicht verbunden", "Not connected"));
             };
 
             page.Children.Add(ContentCard("\uE71B", T("Spotify-Konto", "Spotify account"), null, body));
@@ -3396,7 +4131,9 @@ namespace KnobFlyout.Settings
                     string text = !s.Connected
                         ? T($"❌ {name}: nicht verbunden", $"❌ {name}: not connected")
                           + (browser != YouTubeBridge.Firefox ? T($" ({name} verbindet sich erst, wenn ein Video-Tab offen ist)", $" ({name} only connects while a video tab is open)") : "")
-                        : T($"✅ {name}: verbunden · {s.Tabs} Player", $"✅ {name}: connected · {s.Tabs} player{(s.Tabs == 1 ? "" : "s")}")
+                        : T($"✅ {name}: verbunden", $"✅ {name}: connected")
+                          + (s.Versions != null ? T($" · Erweiterung {s.Versions}", $" · extension {s.Versions}") : "")
+                          + T($" · {s.Tabs} Player", $" · {s.Tabs} player{(s.Tabs == 1 ? "" : "s")}")
                           + (s.PlayingTitle != null ? T($" · Knopf regelt: {s.PlayingTitle}", $" · knob controls: {s.PlayingTitle}")
                                                     : T($" · gerade spielt kein Video (Knopf regelt {name})", $" · no video playing (knob controls {name})"));
                     if (status.Inlines.Count > 0) status.Inlines.Add(new System.Windows.Documents.LineBreak());
@@ -3438,7 +4175,7 @@ namespace KnobFlyout.Settings
         /// <summary>Klickbarer Link im Text (öffnet den Standard-Browser).</summary>
         private static System.Windows.Documents.Hyperlink Link(string text, string url)
         {
-            var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(text)) { NavigateUri = new Uri(url), Foreground = Accent };
+            var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(text)) { NavigateUri = new Uri(url), Foreground = AccentText };
             link.RequestNavigate += (_, e) =>
             {
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); }

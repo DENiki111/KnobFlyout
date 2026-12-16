@@ -9,7 +9,8 @@ namespace KnobFlyout.Tray
     /// App-Symbol, zur Laufzeit gezeichnet: flaches blaues abgerundetes Quadrat mit schwarzem Drehknopf
     /// (weißer Zeiger, Skala aus Punkten). Wird für das Settings-Fenster verwendet (das Tray nutzt RenderTray:
     /// nur der Knopf, ohne Hintergrund); app.ico (Symbol der exe und des Setups) ist aus genau
-    /// dieser Zeichnung erzeugt (16–256 px) – bei einer Änderung hier app.ico neu erzeugen.
+    /// dieser Zeichnung erzeugt (16–256 px), ebenso die Symbole der Browser-Erweiterungen (Browser/*/icons)
+    /// und die Bilder für den Chrome Web Store – bei einer Änderung hier alles davon neu erzeugen.
     /// </summary>
     internal static class AppIcon
     {

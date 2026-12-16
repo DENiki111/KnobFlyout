@@ -38,9 +38,14 @@ namespace KnobFlyout.Osd
     {
         private const double W = 354;
 
-        /// <summary>Breite des Flyouts und grobe Höhe, solange es noch nie angezeigt wurde (für Platzierung).</summary>
-        public const double FlyoutWidth = W;
+        /// <summary>Grobe Höhe, solange das Flyout noch nie angezeigt wurde (für Platzierung).</summary>
         public const double EstimatedHeight = 190;
+
+        /// <summary>Breite des Flyouts auf dem Bildschirm, mit der Größe (Zoom) aus „Design anpassen“.</summary>
+        public static double FlyoutWidthFor(AppConfig cfg) => W * cfg.Layout().Scale;
+
+        private readonly double _zoom = 1; // Größe des ganzen Flyouts (LayoutTransform an _card)
+        private double WinW => W * _zoom; // Fensterbreite
 
         /// <summary>Wird gerade per Maus gezogen (dann nicht automatisch verschieben).</summary>
         public bool IsDragging => _dragging;
@@ -55,6 +60,7 @@ namespace KnobFlyout.Osd
         public bool SetKeep(bool keep, bool ownPosition)
         {
             bool moved = ownPosition != KeepOwnPosition;
+            if (keep) _hideSoon?.Stop(); // wieder Daueranzeige: bleibt stehen
             KeepVisible = keep;
             KeepOwnPosition = ownPosition;
             return moved;
@@ -75,6 +81,7 @@ namespace KnobFlyout.Osd
         private FrameworkElement? _progressBlock; // eigenes Design: Fortschritt-Bereich (mit Leiste ein-/ausgeblendet)
         private readonly bool _hideSources;       // eigenes Design: Quellen-Leiste abgeschaltet
         private readonly bool _showSourcePause;   // Pause-Zeichen neben spielenden Quellen
+        private readonly bool _showSourceCheck;   // Häkchen an der gewählten Quelle (Material You)
         private readonly MediaLayout _layout;
 
         // Design-System (DesignSystem.cs): gesetzt, wenn media_design eines der Designs aus Designs.All ist
@@ -172,16 +179,18 @@ namespace KnobFlyout.Osd
             _styleKey = StyleKey(cfg);
             _skipSec = cfg.SkipSeconds();
             var layout = _layout = cfg.Layout();
+            _zoom = layout.Scale;
             // Eigenes Design: Farben aus der Config; hell/dunkel (Hover, Quellen-Pills, Menü) nach dem Hintergrund.
             string customBg = NormHex(cfg.MediaCustomBg, "#222222");
             _light = LightFor(cfg);
             _pal = _basePal = _spec?.Palette(_light).WithColors(layout);
             _flatButtons = _spec != null || (layout.Buttons ?? (_win11 ? "flat" : "round")) == "flat";
-            if (_spec == null && layout.ButtonSize > 0) _buttonScale = Math.Clamp(layout.ButtonSize, 70, 140) / 100.0;
+            if (_spec == null && layout.ButtonSize > 0) _buttonScale = Math.Clamp(layout.ButtonSize, MediaLayout.ButtonMin, MediaLayout.ButtonMax) / 100.0;
             if (_custom) _customButtonBg = Role(MediaLayout.ColorButton, NormHex(cfg.MediaCustomButtonBg, "#3a3a3a"));
             else if (_spec == null && Own(MediaLayout.ColorButton) is { } ownButton) _customButtonBg = Hex(ownButton);
             _hideSources = !layout.Shows(MediaLayout.Sources);
             _showSourcePause = layout.Shows(MediaLayout.SourcePause);
+            _showSourceCheck = layout.Shows(MediaLayout.SourceCheck);
             _showTimes = layout.Shows(MediaLayout.Times);
             _showAppText = layout.Shows(MediaLayout.App);
             _showArtistText = layout.Shows(MediaLayout.Artist);
@@ -202,13 +211,13 @@ namespace KnobFlyout.Osd
             ShowInTaskbar = false;
             ShowActivated = false;
             Topmost = true;
-            Width = W;
+            Width = WinW;
             SizeToContent = SizeToContent.Height;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             // Deckkraft (cfg.media_opacity) wirkt nur auf den Hintergrund, siehe ApplyBackground().
             WindowStartupLocation = WindowStartupLocation.Manual;
-            var start = Placement.Corner("top_center", new Size(W, EstimatedHeight));
+            var start = Placement.Corner("top_center", new Size(WinW, EstimatedHeight));
             Left = start.X;
             Top = start.Y;
             // Höhe ändert sich mit dem Inhalt (Quellen-Leiste, Fortschritt): oberhalb des Stapels nach oben wachsen.
@@ -236,6 +245,7 @@ namespace KnobFlyout.Osd
                 BorderThickness = new Thickness(_win11 || _pal != null ? 1 : 0),
                 Child = host,
             };
+            if (_zoom != 1) _card.LayoutTransform = new ScaleTransform(_zoom, _zoom); // Größe: das Design zeichnet wie immer, nur größer/kleiner
             if (_spec != null)
             {
                 // Design-System: beim Erscheinen aufziehen (siehe AppearSpec)
@@ -326,14 +336,14 @@ namespace KnobFlyout.Osd
             header.Children.Add(left);
             if (!_win11) left.Children.Add(appRow);
 
-            _title = new TextBlock { Foreground = fg, FontSize = _custom ? Math.Clamp(layout.TitleSize > 0 ? layout.TitleSize : 14, 11, 22) : 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, _win11 ? 0 : 10, 0, 0) };
+            _title = new TextBlock { Foreground = fg, FontSize = _custom ? Math.Clamp(layout.TitleSize > 0 ? layout.TitleSize : 14, MediaLayout.TitleMin, MediaLayout.TitleMax) : 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, _win11 ? 0 : 10, 0, 0) };
             _artist = new TextBlock { Foreground = sub, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) };
             left.Children.Add(_title);
             left.Children.Add(_artist);
 
             // Windows 11: flaches Vorschaubild wie in den Schnelleinstellungen, ModernFlyouts: quadratisches Cover.
             double artW = _win11 ? 72 : 64, artH = _win11 ? 42 : 64;
-            if (_custom) artW = artH = Math.Clamp(layout.CoverSize > 0 ? layout.CoverSize : 64, 32, 140);
+            if (_custom) artW = artH = Math.Clamp(layout.CoverSize > 0 ? layout.CoverSize : 64, MediaLayout.CoverMin, MediaLayout.CoverMax);
             _art = new Border
             {
                 Width = artW, Height = artH, CornerRadius = new CornerRadius(4),
@@ -390,6 +400,9 @@ namespace KnobFlyout.Osd
             _timesRow = new Grid();
             _elapsed = new TextBlock { FontSize = 11, Foreground = sub, HorizontalAlignment = HorizontalAlignment.Left };
             _total = new TextBlock { FontSize = 11, Foreground = sub, HorizontalAlignment = HorizontalAlignment.Right };
+            // Ziffern gleich breit: die laufende Zeit wackelt nicht von Sekunde zu Sekunde
+            System.Windows.Documents.Typography.SetNumeralAlignment(_elapsed, FontNumeralAlignment.Tabular);
+            System.Windows.Documents.Typography.SetNumeralAlignment(_total, FontNumeralAlignment.Tabular);
             _timesRow.Children.Add(_elapsed);
             _timesRow.Children.Add(_total);
             Grid.SetRow(_timesRow, 3);
@@ -431,12 +444,15 @@ namespace KnobFlyout.Osd
             else if (IsKnob) ArrangeKnob(root, header, left, appRow, controls, center);
             else if (_spec != null) ArrangeSpec(root, header, left, appRow, controls, center);
             if (!_custom) ApplyLayout(layout, cfg.MediaDesign, root, header, left, appRow, controls, center);
+            ApplySizes(layout, appRow);
+            FitButtons(_buttonsPanel ?? center, _spec != null && layout.ButtonSize > 0
+                ? Math.Clamp(layout.ButtonSize, MediaLayout.ButtonMin, MediaLayout.ButtonMax) / 100.0 : 1);
 
             // ── Timer ──
             _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
             _hideTimer.Tick += (_, _) =>
             {
-                if (_seeking || _menuOpen || _pinned || KeepVisible) return; // nicht mitten im Springen/Menü, angeheftet oder als Daueranzeige ausblenden
+                if (_seeking || _menuOpen || _pinned || KeepVisible || _dragging) return; // nicht mitten im Springen/Menü/Ziehen, angeheftet oder als Daueranzeige ausblenden
                 _hideTimer.Stop();
                 if (_spec != null) FadeOutThenHide(); // Design-System: weich ausblenden (HideMs; macOS langsam)
                 else Hide();
@@ -447,13 +463,14 @@ namespace KnobFlyout.Osd
             IsVisibleChanged += (_, _) =>
             {
                 if (IsVisible) { _tickCount = 0; _tickTimer.Start(); }
-                else _tickTimer.Stop();
+                else { _tickTimer.Stop(); EndDrag(); } // ausgeblendet: ein angefangenes Ziehen endet (sonst klebt es beim nächsten Erscheinen an der Maus)
                 UpdateWave(_playing); // Wellenform nur animieren, solange das Flyout sichtbar ist
             };
 
             // Ziehen nur im "separate"-Modus; Buttons verarbeiten ihr MouseDown selbst
             // (e.Handled), lösen dadurch dieses Drag nicht aus.
             MouseLeftButtonDown += OnMouseDown;
+            LostMouseCapture += (_, _) => { if (_dragging) EndDrag(); }; // z. B. ein Vollbild-Spiel nimmt die Maus
             MouseRightButtonUp += (_, e) =>
             {
                 if (_previewCfg != null || !ConfigManager.Load().MediaRightClickMenu) return; // nur das echte Flyout
@@ -697,7 +714,7 @@ namespace KnobFlyout.Osd
 
             const double art = 52;
             _art.Width = _art.Height = art;
-            _art.CornerRadius = new CornerRadius(12);
+            _art.CornerRadius = new CornerRadius(15); // innen = außen (32) − Abstand (17)
             _art.Clip = new RectangleGeometry(new Rect(0, 0, art, art), 12, 12);
             _art.Background = Hex(pal.ArtPlaceholder);
             _art.VerticalAlignment = VerticalAlignment.Center;
@@ -1099,6 +1116,39 @@ namespace KnobFlyout.Osd
             return content;
         }
 
+        /// <summary>
+        /// Flyout für das Video-Tutorial: zeigt info und lässt sich weiter ändern. update mit gleichem Titel, Zustand und Cover
+        /// setzt nur die Zeitleiste (läuft bei jedem Bild), sonst wird alles neu gesetzt. dispose schließt das unsichtbare Fenster.
+        /// </summary>
+        public static FrameworkElement CreateVideo(AppConfig cfg, MediaInfo info, out Action<MediaInfo> update, out Action dispose)
+        {
+            var media = new MediaController(); // nicht initialisiert: keine Quellen, Knöpfe ohne Wirkung
+            var w = new MediaOsd(media, cfg);
+            w.UpdateFrom(info);
+            var content = (FrameworkElement)w.Content;
+            w.Content = null;
+            content.Width = W;
+            update = next =>
+            {
+                var last = w._lastInfo;
+                if (last != null && last.Title == next.Title && last.IsPlaying == next.IsPlaying && ReferenceEquals(last.Thumbnail, next.Thumbnail))
+                {
+                    w._lastInfo = next;
+                    w._duration = next.Duration;
+                    w._basePos = next.Position;
+                    w._baseStamp = next.PositionStamp;
+                    w.RefreshSeek();
+                }
+                else w.UpdateFrom(next);
+            };
+            dispose = () =>
+            {
+                try { w.Close(); } catch { }
+                media.Dispose();
+            };
+            return content;
+        }
+
         private static MediaInfo? _lastLive; // zuletzt gezeigte echte Wiedergabe: Beim Neuaufbau der Vorschau blitzt nicht das Beispiel auf
 
         /// <summary>
@@ -1193,7 +1243,7 @@ namespace KnobFlyout.Osd
         public double MeasureHeight()
         {
             if (Content is not FrameworkElement c) return EstimatedHeight;
-            c.Measure(new Size(W, double.PositiveInfinity));
+            c.Measure(new Size(WinW, double.PositiveInfinity));
             return c.DesiredSize.Height > 0 ? c.DesiredSize.Height : EstimatedHeight;
         }
 
@@ -1254,7 +1304,7 @@ namespace KnobFlyout.Osd
             fraction = Math.Clamp(fraction, 0, 1);
             double x = w * fraction;
             _seekFill.Width = x;
-            double thumb = _seekThumb.Width;
+            double thumb = _seekThumb.Width * _thumbStretch; // breiter, wenn die Leiste höher ist (Design anpassen)
             _seekThumb.Margin = new Thickness(Math.Clamp(x - thumb / 2, 0, Math.Max(0, w - thumb)), 0, 0, 0);
             LayoutMaterialWave(x, w);
             LayoutHudProgress(fraction);
@@ -1286,7 +1336,24 @@ namespace KnobFlyout.Osd
         private void OnTick(object? sender, EventArgs e)
         {
             if (_previewCfg == null && ++_topTicks % 4 == 0) BringToTop(); // stehendes Flyout: Ein Spiel kann sich inzwischen davorgesetzt haben
-            if (!_hasTimeline || !_showProgress || _seeking) return;
+            if (!_showProgress || _seeking) return;
+            if (!_hasTimeline)
+            {
+                // Beim Erscheinen gab es noch keine Zeitleiste (Browser melden sie nach einem Titelwechsel oft erst Sekunden
+                // später, ohne eigene Meldung): jede Sekunde nachsehen und die Leiste dann einblenden.
+                if (_previewCfg == null && ++_tickCount % 2 == 0 && _media.GetTimeline() is { } late && late.Duration > TimeSpan.Zero)
+                {
+                    _hasTimeline = true;
+                    _duration = late.Duration;
+                    _basePos = late.Position;
+                    _baseStamp = late.Stamp;
+                    if (_media.TimelineFromTab) _canSeek = true; // Sprünge über die Browser-Erweiterung
+                    _seekHost.Cursor = _canSeek ? Cursors.Hand : Cursors.Arrow;
+                    _skipBackBtn.Opacity = _skipFwdBtn.Opacity = _canSeek ? 1.0 : 0.4;
+                    RefreshSeek();
+                }
+                return;
+            }
 
             // Alle 2 Sekunden die echte Position nachlesen (falls in der App selbst gesprungen wurde).
             if (++_tickCount % 4 == 0)
@@ -1406,6 +1473,13 @@ namespace KnobFlyout.Osd
             var menu = new FlyoutMenu(MakeMenuLook(cfg, _spec, _pal, _cardHex, _light, _fgBrush), CloseMenu, ResetHideTimer);
             void Group() => menu.Group();
             void Row(string label, string? glyph, bool isChecked, bool enabled, Action onClick) => menu.Row(label, glyph, isChecked, enabled, onClick);
+            // Einstellung aus dem Menü: sofort speichern und der App melden
+            void Change(Action<AppConfig> set)
+            {
+                ConfigManager.Update(set);
+                ConfigChanged?.Invoke();
+            }
+            static int NextOf(int[] values, int current) => values.FirstOrDefault(v => v > current, values[0]); // nächster größerer, sonst wieder von vorn
 
             if (items.Contains("shuffle"))
             {
@@ -1429,7 +1503,24 @@ namespace KnobFlyout.Osd
             if (items.Contains("switch_source"))
             {
                 Group();
-                Row(Loc.T("Nächste Quelle", "Next source"), "\uE8AB", false, _media.GetSources().Count > 1, () => _media.CycleSource());
+                Row(Loc.T("Nächste Quelle", "Next source"), "\uE8AB", false, _media.GetSources().Count > 1, () => _media.CycleSource(Config.ConfigManager.Load().MediaSwitchMode == "select"));
+            }
+
+            if (items.Contains("sources_tabs") || items.Contains("switch_mode") || items.Contains("sources_max"))
+            {
+                // Quellen: Browser-Videos einzeln, Art von „Quelle wechseln“, wie viele in der Leiste
+                Group();
+                if (items.Contains("sources_tabs"))
+                    Row(Loc.T("Browser-Videos einzeln", "Browser videos one by one"), "", cfg.MediaSourcesTabs, true, // ViewAll
+                        () => Change(c => c.MediaSourcesTabs = !c.MediaSourcesTabs));
+                if (items.Contains("switch_mode"))
+                    menu.ValueRow(Loc.T("Quelle wechseln", "Switch source"), "", // Sync
+                        () => ConfigManager.Load().MediaSwitchMode == "select" ? Loc.T("Nur wählen", "Select only") : Loc.T("Umschalten", "Switch"),
+                        () => Change(c => c.MediaSwitchMode = c.MediaSwitchMode == "select" ? "switch" : "select"));
+                if (items.Contains("sources_max"))
+                    menu.ValueRow(Loc.T("Höchstens", "At most"), "", // BulletedList
+                        () => { int n = Math.Clamp(ConfigManager.Load().MediaSourcesMax, 2, 4); return Loc.T($"{n} Quellen", $"{n} sources"); },
+                        () => Change(c => c.MediaSourcesMax = NextOf(new[] { 2, 3, 4 }, Math.Clamp(c.MediaSourcesMax, 2, 4))));
             }
 
             if (items.Contains("keep"))
@@ -1440,11 +1531,16 @@ namespace KnobFlyout.Osd
                 Row(source != null ? Loc.T($"{source.Label} dauerhaft anzeigen", $"Keep {source.Label} on screen") : Loc.T("Dauerhaft anzeigen", "Keep on screen"),
                     "\uE718", kept, source != null, () => // Pin
                 {
-                    var c = ConfigManager.Load();
-                    if (kept) c.MediaKeepApps.RemoveAll(name => MediaController.IsListed(source!, new[] { name }));
-                    else c.MediaKeepApps.Add(source!.Label);
-                    ConfigManager.Save(c);
+                    bool off = false;
+                    ConfigManager.Update(c =>
+                    {
+                        bool now = MediaController.IsListed(source!, c.MediaKeepApps); // frischer Stand, nicht der beim Öffnen des Menüs
+                        off = now;
+                        if (now) c.MediaKeepApps.RemoveAll(name => MediaController.IsListed(source!, new[] { name }));
+                        else c.MediaKeepApps.Add(source!.Label);
+                    });
                     ConfigChanged?.Invoke();
+                    if (off) HideSoon(400); // ausgeschaltet: nicht noch die ganze Anzeigedauer stehen bleiben
                 });
             }
 
@@ -1459,6 +1555,29 @@ namespace KnobFlyout.Osd
                     ConfigManager.Save(c);
                     ConfigChanged?.Invoke();
                 });
+            }
+
+            if (items.Contains("skip_seconds") || items.Contains("skip_hold") || items.Contains("ff_speed"))
+            {
+                // Skip: Weite, was Halten des Skip-Hotkeys tut, Tempo beim Vorspulen
+                Group();
+                if (items.Contains("skip_seconds"))
+                    menu.ValueRow(Loc.T("Skip-Weite", "Skip distance"), "", // Forward
+                        () => $"{ConfigManager.Load().SkipSeconds()} s",
+                        () => Change(c => c.MediaSkipSeconds = NextOf(new[] { 5, 10, 15, 30 }, c.SkipSeconds())));
+                if (items.Contains("skip_hold"))
+                    menu.ValueRow(Loc.T("Skip-Hotkey halten", "Holding a skip key"), "", // Keyboard
+                        () => ConfigManager.Load().MediaSkipHold switch
+                        {
+                            "repeat" => Loc.T("Weiter skippen", "Keep skipping"),
+                            "ff" => Loc.T("Vorspulen", "Fast forward"),
+                            _ => Loc.T("Einmal", "Once"),
+                        },
+                        () => Change(c => c.MediaSkipHold = c.MediaSkipHold switch { "once" => "repeat", "repeat" => "ff", _ => "once" }));
+                if (items.Contains("ff_speed"))
+                    menu.ValueRow(Loc.T("Tempo beim Vorspulen", "Fast-forward speed"), "", // Speedometer
+                        () => $"{(ConfigManager.Load().MediaSkipFfSpeed is 4 or 8 ? ConfigManager.Load().MediaSkipFfSpeed : 2)}×",
+                        () => Change(c => c.MediaSkipFfSpeed = NextOf(new[] { 2, 4, 8 }, c.MediaSkipFfSpeed is 4 or 8 ? c.MediaSkipFfSpeed : 2)));
             }
 
             if (items.Contains("skip_hotkeys") || items.Contains("skip_playing") || items.Contains("pin"))
@@ -1486,7 +1605,24 @@ namespace KnobFlyout.Osd
                     });
                 }
                 if (items.Contains("pin"))
-                    Row(Loc.T("Angeheftet lassen", "Keep pinned"), null, _pinned, true, () => _pinned = !_pinned);
+                    Row(Loc.T("Angeheftet lassen", "Keep pinned"), null, _pinned, true, () =>
+                    {
+                        Pinned = !_pinned;
+                        if (!_pinned) HideSoon(400); // gelöst: gleich ausblenden
+                    });
+            }
+
+            if (items.Contains("duration") || items.Contains("snap"))
+            {
+                // Anzeige: wie lange das Flyout stehen bleibt, Ziehen mit der Maus
+                Group();
+                if (items.Contains("duration"))
+                    menu.ValueRow(Loc.T("Anzeigedauer", "Duration"), "", // Stopwatch
+                        () => $"{Math.Clamp(ConfigManager.Load().MediaDurationMs, 1000, 60000) / 1000} s",
+                        () => Change(c => c.MediaDurationMs = NextOf(new[] { 3, 5, 8, 15, 30 }, Math.Clamp(c.MediaDurationMs, 1000, 60000) / 1000) * 1000));
+                if (items.Contains("snap"))
+                    Row(Loc.T("Mit der Maus verschieben", "Drag with the mouse"), "", cfg.SnapEnabled, true, // Move
+                        () => Change(c => c.SnapEnabled = !c.SnapEnabled));
             }
 
             if (items.Contains("save_position") || items.Contains("next_position") || items.Contains("reset_position"))
@@ -1526,20 +1662,87 @@ namespace KnobFlyout.Osd
                 AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.Fade,
                 Child = menu.Build(),
             };
-            _menuPopup.Opened += (_, _) => _menuOpen = true;
-            _menuPopup.Closed += (_, _) => { _menuOpen = false; ResetHideTimer(); };
+            // Ausblenden, wenn die Maus eine Weile nicht über dem Menü ist (media_menu_autohide_ms, 0 = nie)
+            int autoHide = cfg.MediaMenuAutoHideMs;
+            DispatcherTimer? idle = null;
+            if (autoHide > 0 && _menuPopup.Child is FrameworkElement menuRoot)
+            {
+                var popup = _menuPopup;
+                long outsideSince = Environment.TickCount64;
+                idle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+                idle.Tick += (_, _) =>
+                {
+                    if (menuRoot.IsMouseOver) { outsideSince = Environment.TickCount64; return; }
+                    if (Environment.TickCount64 - outsideSince >= autoHide) { idle.Stop(); popup.IsOpen = false; }
+                };
+            }
+            _menuPopup.Opened += (_, _) => { _menuOpen = true; idle?.Start(); };
+            _menuPopup.Closed += (_, _) => { _menuOpen = false; idle?.Stop(); ResetHideTimer(); };
             _menuPopup.IsOpen = true;
         }
 
         // ── Quellen-Leiste ─────────────────────────────────────────────────────
         private int MinSources => _alwaysSources ? 1 : 2;
-        private string? ActiveSourceId => _sampleSourcesShown ? SampleSourceId : _media.CurrentAppId;
+        private string? ActiveSourceId => _sampleSourcesShown ? SampleSourceId : _media.ShownId; // Video-Tab: AppId + „#“ + Tab
         private const string SampleSourceId = "sample";
+
+        /// <summary>
+        /// Quellen sollen nicht aus dem Flyout ragen: lange Namen so weit kürzen („…“), dass die Zeile in den Innenraum passt;
+        /// kurze bleiben ganz (alle bekommen dieselbe Höchstbreite, so weit wie möglich). uniform: gleich breite Felder (macOS-Segmente).
+        /// reserve: Platz, den der Behälter der Zeile selbst braucht (Innenabstand, Rand).
+        /// </summary>
+        private void FitSourceLabels(List<(FrameworkElement Item, TextBlock Label)> items, double reserve = 0, bool uniform = false)
+        {
+            if (items.Count == 0) return;
+            double inner = W - _content.Margin.Left - _content.Margin.Right - 2 - reserve;
+            var inf = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            var sizes = new List<(double Label, double Over)>();
+            foreach (var (item, label) in items)
+            {
+                label.TextTrimming = TextTrimming.CharacterEllipsis;
+                label.MaxWidth = double.PositiveInfinity;
+                item.Measure(inf);
+                label.Measure(inf);
+                sizes.Add((label.DesiredSize.Width, Math.Max(0, item.DesiredSize.Width - label.DesiredSize.Width)));
+            }
+            int n = items.Count;
+            if (uniform)
+            {
+                double cell = inner / n;
+                for (int i = 0; i < n; i++) items[i].Label.MaxWidth = Math.Max(20, cell - sizes[i].Over);
+                Remeasure(items);
+                return;
+            }
+            double budget = inner - sizes.Sum(x => x.Over);
+            if (sizes.Sum(x => x.Label) <= budget) return;
+            // Wasserstand: kurze Namen behalten ihre Breite, der Rest teilt sich, was übrig ist
+            var sorted = sizes.Select(x => x.Label).OrderBy(x => x).ToList();
+            double cap = budget / n, rest = budget;
+            for (int k = 0; k < n; k++)
+            {
+                if (sorted[k] * (n - k) <= rest) { rest -= sorted[k]; continue; }
+                cap = rest / (n - k);
+                break;
+            }
+            foreach (var (_, label) in items) label.MaxWidth = Math.Max(20, cap);
+            Remeasure(items);
+        }
+
+        /// <summary>Nach dem Kürzen: Namen und alles bis zur Pill neu messen (die Messung oben hat sie mit voller Breite zwischengespeichert).</summary>
+        private static void Remeasure(List<(FrameworkElement Item, TextBlock Label)> items)
+        {
+            foreach (var (item, label) in items)
+                for (DependencyObject? el = label; el != null; el = VisualTreeHelper.GetParent(el) ?? LogicalTreeHelper.GetParent(el))
+                {
+                    (el as UIElement)?.InvalidateMeasure();
+                    if (ReferenceEquals(el, item)) break;
+                }
+        }
 
         /// <summary>Quellen für die Leiste; in der Vorschau ohne echte Quellen zwei Beispiele, die Klicks darauf tun nichts.</summary>
         private List<MediaSource> CurrentSources()
         {
-            var sources = _media.GetSources();
+            var sources = _media.GetDisplaySources();
             _sampleSourcesShown = _alwaysSources && sources.Count == 0;
             if (!_sampleSourcesShown) return sources;
             return new List<MediaSource>
@@ -1556,10 +1759,9 @@ namespace KnobFlyout.Osd
         /// </summary>
         private void RenderSources()
         {
-            _sourcesRow.Children.Clear();
-
             if (_hideSources)
             {
+                _sourcesRow.Children.Clear();
                 _sourcesRow.Visibility = Visibility.Collapsed; // Quellen-Leiste abgeschaltet (gilt für alle Designs)
                 if (_segHost != null) _segHost.Visibility = Visibility.Collapsed;
                 if (_m3Chips != null) _m3Chips.Visibility = Visibility.Collapsed;
@@ -1567,7 +1769,13 @@ namespace KnobFlyout.Osd
                 if (_hwInputs != null) _hwInputs.Visibility = Visibility.Collapsed;
                 return;
             }
-            var sources = CurrentSources();
+            RenderSourceList(CurrentSources());
+        }
+
+        /// <summary>Quellen-Leiste aus dieser Liste zeichnen (je Design; Testprogramme geben eigene Beispiele hinein).</summary>
+        private void RenderSourceList(List<MediaSource> sources)
+        {
+            _sourcesRow.Children.Clear();
             if (IsMac)
             {
                 RenderSegments(sources); // macOS: Segment-Steuerung statt Pills
@@ -1592,6 +1800,7 @@ namespace KnobFlyout.Osd
             if (sources.Count < MinSources) return;
 
             string? activeAppId = ActiveSourceId;
+            var fit = new List<(FrameworkElement Item, TextBlock Label)>();
 
             foreach (var src in sources)
             {
@@ -1615,13 +1824,18 @@ namespace KnobFlyout.Osd
                 bool lightText = _spec != null ? (active ? _light : !_light) : active ? !(_win11 && !_light) : !_light;
                 string pillKey = active ? MediaLayout.ColorAccent : MediaLayout.ColorButton;
                 if (Own(pillKey) != null || _layout.FollowsCover(pillKey)) lightText = !IsLightHex(pillBg.Color.ToString()); // eigene Farbe: Schrift nach der Fläche
+                // Weiße Schrift auf kräftiger Fläche (Akzent, Orange …): Fläche so weit abdunkeln, dass sie lesbar bleibt (4,5:1)
+                if (lightText && active && pillBg.Opacity >= 1) pillBg = new SolidColorBrush(Settings.UiHelpers.Readable(pillBg.Color, Colors.White));
+                pill.Background = pillBg;
                 var row = new StackPanel { Orientation = Orientation.Horizontal };
-                row.Children.Add(new TextBlock
+                var label = new TextBlock
                 {
                     Text = src.Label, FontSize = _spec != null ? 12 : 10, FontWeight = FontWeights.SemiBold,
                     FontFamily = _spec?.Font ?? FontFamily,
                     Foreground = lightText ? Brushes.White : Hex("#1b1b1b"), VerticalAlignment = VerticalAlignment.Center,
-                });
+                };
+                row.Children.Add(label);
+                fit.Add((pill, label));
 
                 if (src.IsPlaying && _showSourcePause)
                 {
@@ -1634,7 +1848,7 @@ namespace KnobFlyout.Osd
                     pauseDot.MouseLeftButtonDown += (_, e) => e.Handled = true;
                     pauseDot.MouseLeftButtonUp += (_, e) =>
                     {
-                        _media.PauseSource(src.Session);
+                        _media.PauseSource(src);
                         e.Handled = true;
                         ResetHideTimer();
                     };
@@ -1645,13 +1859,14 @@ namespace KnobFlyout.Osd
                 pill.MouseLeftButtonDown += (_, e) => e.Handled = true;
                 pill.MouseLeftButtonUp += (_, e) =>
                 {
-                    if (!active) _media.SwitchTo(src.Session);
+                    if (!active) _media.Pick(src);
                     e.Handled = true;
                     ResetHideTimer();
                 };
 
                 _sourcesRow.Children.Add(pill);
             }
+            FitSourceLabels(fit);
         }
 
         /// <summary>
@@ -1688,8 +1903,8 @@ namespace KnobFlyout.Osd
                 string preset = KeepOwnPosition ? cfg.MediaKeepPreset : cfg.MediaCornerPreset;
                 _keepBottom = Placement.IsPreset(preset) && preset.StartsWith("bottom");
                 double h = _keepBottom ? ActualHeight : (ActualHeight > 0 ? ActualHeight : EstimatedHeight);
-                var anchor = KeepOwnPosition ? Placement.MediaKeepAnchor(cfg, W, h) : Placement.MediaAnchor(cfg, W, h);
-                var c = Placement.Clamp(new Rect(anchor, new Size(W, Math.Max(1, h))));
+                var anchor = KeepOwnPosition ? Placement.MediaKeepAnchor(cfg, WinW, h) : Placement.MediaAnchor(cfg, WinW, h);
+                var c = Placement.Clamp(new Rect(anchor, new Size(WinW, Math.Max(1, h))));
                 Left = c.X;
                 Top = c.Y;
             }
@@ -1725,9 +1940,20 @@ namespace KnobFlyout.Osd
         private void OnMouseMove(object sender, MouseEventArgs e)
         {
             if (!_dragging) return;
+            if (e.LeftButton != MouseButtonState.Pressed) { EndDrag(); return; } // Loslassen verpasst (z. B. Fenster war kurz weg)
             var p = e.GetPosition(this);
             Left += p.X - _dragStart.X;
             Top += p.Y - _dragStart.Y;
+        }
+
+        /// <summary>Ziehen abbrechen ohne zu speichern (Fenster ausgeblendet, Maus-Erfassung verloren, Taste nicht mehr gedrückt).</summary>
+        private void EndDrag()
+        {
+            if (!_dragging && !_pressed) return;
+            bool wasDragging = _dragging;
+            _dragging = _pressed = false;
+            if (wasDragging && IsMouseCaptured) ReleaseMouseCapture();
+            if (wasDragging) Logger.Info("Flyout: Ziehen abgebrochen (ausgeblendet oder Maus verloren)");
         }
 
         private void OnMouseUp(object sender, MouseButtonEventArgs e)
@@ -1794,6 +2020,57 @@ namespace KnobFlyout.Osd
         {
             HideNow();
             DismissRequested?.Invoke();
+        }
+
+        /// <summary>Leuchtrand um das sichtbare Flyout (Rückmeldung eines eigenen Hotkeys), im Umriss des Designs.</summary>
+        public void PlayGlow(HotkeyFeedback fb, bool off = false)
+        {
+            if (!IsVisible) return;
+            UpdateLayout();
+            var spec = _spec;
+            Func<Size, double, Geometry> shape = spec != null && spec.MediaChamfer > 0
+                ? (s, inset) => HudParts.Chamfer(s.Width, s.Height, spec.MediaChamfer, inset)
+                : GlowRing.Rounded(_radius);
+            GlowRing.Play(_host, shape, GlowRing.ColorsFor(fb, GlowSeed(), off), fb.DurationMs, off && fb.OffReverse);
+            ResetHideTimer(); // Rand läuft nicht ins Ausblenden hinein
+        }
+
+        /// <summary>Farbe für „Cover-Farbe“: kräftigste Farbe des Covers, ohne Cover die Akzentfarbe des Designs.</summary>
+        public Color GlowSeed() => _cover != null ? CoverAccent(_cover) : _accent.Color;
+
+        /// <summary>„Angeheftet lassen“ (…-Menü, eigener Hotkey): nicht automatisch ausblenden; aus = läuft ab jetzt die Anzeigedauer aus.</summary>
+        public bool Pinned
+        {
+            get => _pinned;
+            set
+            {
+                _pinned = value;
+                if (value) _hideSoon?.Stop();
+                else if (IsVisible) ResetHideTimer();
+            }
+        }
+
+        private DispatcherTimer? _hideSoon;
+
+        /// <summary>
+        /// Nach delayMs ausblenden (weich wie nach der Anzeigedauer) – nachdem „Dauerhaft anzeigen“ oder „Anheften“ ausgeschaltet
+        /// wurde, statt noch die ganze Anzeigedauer stehen zu bleiben. Bleibt, wenn es inzwischen wieder angeheftet ist, als
+        /// Daueranzeige steht (z. B. ein anderes Programm der Liste spielt) oder gerade das Menü offen ist bzw. gesprungen wird.
+        /// </summary>
+        public void HideSoon(int delayMs)
+        {
+            if (_previewCfg != null) return;
+            _hideSoon?.Stop();
+            _hideSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Math.Max(1, delayMs)) };
+            _hideSoon.Tick += (_, _) =>
+            {
+                _hideSoon?.Stop();
+                if (!IsVisible || _pinned || KeepVisible || _menuOpen || _seeking) return;
+                _hideTimer.Stop();
+                if (_spec != null) FadeOutThenHide(); // Design-System: weich verblassen
+                else Hide();
+            };
+            _hideSoon.Start();
         }
 
         /// <summary>Sofort ausblenden (auch "angeheftet" endet), ohne DismissRequested auszulösen.</summary>

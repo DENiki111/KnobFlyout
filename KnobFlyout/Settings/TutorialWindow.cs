@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -118,6 +118,7 @@ namespace KnobFlyout.Settings
 
             _stageTimer.Tick += (_, _) => FlushStage();
             _stageTimer.Start();
+            PreviewKeyDown += OnVideoKey; // nur bei offenem Video-Tutorial
             Closing += (_, e) =>
             {
                 if (Application.Current is App { IsExiting: true }) return;
@@ -126,6 +127,7 @@ namespace KnobFlyout.Settings
             Closed += (_, _) =>
             {
                 _stageTimer.Stop();
+                StopVideo();
                 if (_stageDirty) ConfigChanged?.Invoke();
                 _pageTimer?.Stop();
                 DisposeLiveMedia();
@@ -139,6 +141,7 @@ namespace KnobFlyout.Settings
         /// <summary>Baut das Fenster (auch nach einem Wechsel von Sprache oder Farbschema).</summary>
         private void BuildShell()
         {
+            if (_video != null) StopVideo(); // das Overlay hängt im alten Fenster-Inhalt
             ApplyTheme(Cfg());
             ApplyControlTheme(this);
             ApplyDarkTitleBar(this);
@@ -146,7 +149,7 @@ namespace KnobFlyout.Settings
             Background = ContentBg;
 
             // Design der Einstellungen gilt auch hier: Mitternacht = Verlauf mit Lichtschein hinter der rechten Seite
-            var root = new Grid { Width = DesignW, Height = DesignH, Background = WindowBg };
+            var root = _root = new Grid { Width = DesignW, Height = DesignH, Background = WindowBg };
             root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(StageW) });
             root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             root.Children.Add(BuildStageShell());
@@ -229,7 +232,7 @@ namespace KnobFlyout.Settings
             _skip.Click += (_, _) => Close();
             DockPanel.SetDock(_skip, Dock.Right);
             top.Children.Add(_skip);
-            _counter = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Light ? Accent : FromHex("#6CB2F5"), VerticalAlignment = VerticalAlignment.Center };
+            _counter = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = AccentText, VerticalAlignment = VerticalAlignment.Center };
             top.Children.Add(_counter);
             head.Children.Add(top);
 
@@ -436,15 +439,15 @@ namespace KnobFlyout.Settings
         {
             var panel = new StackPanel();
             if (IconTiles) panel.Resources["PageTile"] = UiColor.Brush(page.Hue); // Farbkacheln: Kartensymbole in der Farbe des Schritts
-            panel.Children.Add(new TextBlock
+            panel.Children.Add(Balanced(new TextBlock
             {
                 Text = page.Title(), FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"), FontSize = 29,
                 FontWeight = FontWeights.SemiBold, Foreground = Fg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8),
-            });
-            panel.Children.Add(new TextBlock
+            }));
+            panel.Children.Add(Balanced(new TextBlock
             {
                 Text = page.Lead(), FontSize = 15, LineHeight = 22, Foreground = SubFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 18),
-            });
+            }));
             body(panel);
             return panel;
         }
@@ -566,7 +569,7 @@ namespace KnobFlyout.Settings
                     Text = caption, FontSize = 13, LineHeight = 19, Foreground = SubFg, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
                     MaxWidth = 360, Margin = new Thickness(0, 20, 0, 0), HorizontalAlignment = HorizontalAlignment.Center,
                 };
-                panel.Children.Add(captionBlock);
+                panel.Children.Add(Balanced(captionBlock));
             }
             return panel;
         }
@@ -589,7 +592,7 @@ namespace KnobFlyout.Settings
             });
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Fg, TextWrapping = TextWrapping.Wrap });
-            words.Children.Add(new TextBlock { Text = text, FontSize = 13, LineHeight = 18, Foreground = SubFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+            words.Children.Add(Balanced(new TextBlock { Text = text, FontSize = 13, LineHeight = 18, Foreground = SubFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) }));
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
             return row;
@@ -608,7 +611,7 @@ namespace KnobFlyout.Settings
             {
                 Text = warn ? "\uE7BA" : "\uE946", FontFamily = IconFont, FontSize = 14, Foreground = FromHex(fg), Margin = new Thickness(0, 2, 0, 0),
             });
-            var words = new TextBlock { Text = text, FontSize = 13, LineHeight = 18, Foreground = FromHex(fg), TextWrapping = TextWrapping.Wrap };
+            var words = Balanced(new TextBlock { Text = text, FontSize = 13, LineHeight = 18, Foreground = FromHex(fg), TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
             return new Border

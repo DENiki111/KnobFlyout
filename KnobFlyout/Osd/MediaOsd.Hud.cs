@@ -275,16 +275,18 @@ namespace KnobFlyout.Osd
             if (sources.Count < MinSources) return;
 
             string? activeAppId = ActiveSourceId;
+            var fit = new List<(FrameworkElement Item, TextBlock Label)>();
             foreach (var src in sources)
             {
                 bool active = src.AppId == activeAppId;
                 Brush fg = active ? _accent : _subBrush;
                 var label = new StackPanel { Orientation = Orientation.Horizontal };
-                label.Children.Add(new TextBlock
+                var name = new TextBlock
                 {
                     Text = HudParts.Caps(src.Label), FontFamily = _spec!.Font, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = fg,
                     VerticalAlignment = VerticalAlignment.Center,
-                });
+                };
+                label.Children.Add(name);
                 if (src.IsPlaying && _showSourcePause)
                 {
                     var pauseDot = new TextBlock
@@ -295,7 +297,7 @@ namespace KnobFlyout.Osd
                     pauseDot.MouseLeftButtonDown += (_, e) => e.Handled = true;
                     pauseDot.MouseLeftButtonUp += (_, e) =>
                     {
-                        _media.PauseSource(src.Session);
+                        _media.PauseSource(src);
                         e.Handled = true;
                         ResetHideTimer();
                     };
@@ -304,15 +306,17 @@ namespace KnobFlyout.Osd
                 var tab = new StackPanel { Margin = new Thickness(0, 0, 18, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
                 tab.Children.Add(label);
                 tab.Children.Add(new Border { Height = 2, Margin = new Thickness(0, 4, 0, 0), Background = active ? _accent : Brushes.Transparent });
+                fit.Add((tab, name));
                 tab.MouseLeftButtonDown += (_, e) => e.Handled = true;
                 tab.MouseLeftButtonUp += (_, e) =>
                 {
-                    if (!active) _media.SwitchTo(src.Session);
+                    if (!active) _media.Pick(src);
                     e.Handled = true;
                     ResetHideTimer();
                 };
                 _hudTabs.Children.Add(tab);
             }
+            FitSourceLabels(fit);
         }
     }
 }

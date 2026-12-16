@@ -170,7 +170,7 @@
                 <ControlTemplate TargetType="Button">
                     <!-- H trägt die Hover-/Klick-Animation, B die Ausgegraut-Deckkraft (eine Animation würde den Setter überdecken) -->
                     <Grid x:Name="H">
-                        <Border x:Name="B" CornerRadius="4"
+                        <Border x:Name="B" CornerRadius="6"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"

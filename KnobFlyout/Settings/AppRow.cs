@@ -65,8 +65,14 @@ namespace KnobFlyout.Settings
                 cfg.Exclude.Add(key);
         }
 
-        /// <summary>Erzeugt eine Zeile. onChanged wird nach jedem Klick aufgerufen, damit der Aufrufer neu zeichnen kann.</summary>
-        public static Border Build(AppConfig cfg, string proc, bool running, Action onChanged)
+        /// <summary>Schritte zur Auswahl je App (Prozentpunkte je Klick), 0 = Standard.</summary>
+        private static readonly int[] StepChoices = { 0, 1, 2, 3, 4, 5, 10 };
+
+        /// <summary>
+        /// Erzeugt eine Zeile. onChanged wird nach jedem Klick aufgerufen, damit der Aufrufer neu zeichnen kann.
+        /// withStep: rechts die Schrittweite dieser App (app_steps; gilt wie alles in den Einstellungen mit Speichern).
+        /// </summary>
+        public static Border Build(AppConfig cfg, string proc, bool running, Action onChanged, bool withStep = false)
         {
             string current = CurrentProfile(cfg, proc) ?? "";
             bool excluded = cfg.Exclude.Any(e => e.ToLowerInvariant() == proc.ToLowerInvariant());
@@ -82,6 +88,7 @@ namespace KnobFlyout.Settings
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Child = grid;
 
@@ -137,6 +144,27 @@ namespace KnobFlyout.Settings
                 segments.Children.Add(Segment(p.CreateLogo(13, active ? Brushes.White : SubFg),
                     active ? p.Color : null, p.Name,
                     () => { Assign(cfg, proc, key); onChanged(); }));
+            }
+
+            if (withStep)
+            {
+                string key = proc.ToLowerInvariant();
+                if (!key.EndsWith(".exe")) key += ".exe";
+                int own = cfg.AppSteps.TryGetValue(key, out int v) ? v : 0;
+                int standard = key.Contains("spotify") ? cfg.StepSpotify : cfg.Step;
+                var labels = StepChoices.Select(s => s == 0 ? Loc.T($"Schritt: Standard ({standard} %)", $"Step: default ({standard} %)") : $"{s} %").ToArray();
+                var combo = Combo(150, Math.Max(0, Array.IndexOf(StepChoices, own)), labels);
+                combo.Margin = new Thickness(8, 0, 0, 0);
+                combo.VerticalAlignment = VerticalAlignment.Center;
+                combo.ToolTip = Loc.T("Lautstärkeschritt dieser App je Klick am Knopf", "Volume step of this app per knob click");
+                combo.SelectionChanged += (_, _) =>
+                {
+                    int step = StepChoices[Math.Max(0, combo.SelectedIndex)];
+                    if (step == 0) cfg.AppSteps.Remove(key);
+                    else cfg.AppSteps[key] = step;
+                };
+                Grid.SetColumn(combo, 3);
+                grid.Children.Add(combo);
             }
 
             return row;

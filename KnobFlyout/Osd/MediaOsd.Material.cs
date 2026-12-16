@@ -219,7 +219,7 @@ namespace KnobFlyout.Osd
             }
         }
 
-        /// <summary>Farben aus dem Cover (bzw. der Windows-Akzentfarbe) errechnen und anwenden; mit Cover-Hintergrund kein eigenes Cover.</summary>
+        /// <summary>Farben aus dem Cover (bzw. der Windows-Akzentfarbe) errechnen und anwenden. Das Cover selbst bleibt auch mit Cover-Hintergrund (ausblenden über den Aufbau).</summary>
         private void ApplyMaterial(BitmapSource? cover, bool useBackground)
         {
             // Ohne Cover jedes Mal die aktuelle Akzentfarbe (ändert sich sonst erst beim nächsten Cover)
@@ -233,7 +233,6 @@ namespace KnobFlyout.Osd
             var pal = MaterialColors.Scheme(_m3Seed.Value, _light).WithColors(_layout);
             if (_m3CoverScheme != null) pal = pal.WithCover(_layout, _m3CoverScheme);
             ApplyMaterialColors(pal, useBackground);
-            _art.Visibility = useBackground ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void ApplyMaterialColors(DesignPalette pal, bool onArt)
@@ -306,12 +305,14 @@ namespace KnobFlyout.Osd
 
             var pal = _pal!;
             string? activeAppId = ActiveSourceId;
+            var fit = new List<(FrameworkElement Item, TextBlock Label)>();
             foreach (var src in sources)
             {
                 bool active = src.AppId == activeAppId;
                 var fg = UiColor.Brush(active ? pal.OnTrack ?? pal.Fg : pal.Sub);
                 var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                if (active)
+                bool check = active && _showSourceCheck; // Häkchen an der gewählten Quelle (Design anpassen → Quellen)
+                if (check)
                 {
                     row.Children.Add(new TextBlock
                     {
@@ -319,11 +320,12 @@ namespace KnobFlyout.Osd
                         VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0),
                     });
                 }
-                row.Children.Add(new TextBlock
+                var label = new TextBlock
                 {
                     Text = src.Label, FontFamily = _spec!.Font, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = fg,
                     VerticalAlignment = VerticalAlignment.Center,
-                });
+                };
+                row.Children.Add(label);
                 if (src.IsPlaying && _showSourcePause)
                 {
                     var pauseDot = new TextBlock
@@ -334,7 +336,7 @@ namespace KnobFlyout.Osd
                     pauseDot.MouseLeftButtonDown += (_, e) => e.Handled = true;
                     pauseDot.MouseLeftButtonUp += (_, e) =>
                     {
-                        _media.PauseSource(src.Session);
+                        _media.PauseSource(src);
                         e.Handled = true;
                         ResetHideTimer();
                     };
@@ -343,21 +345,23 @@ namespace KnobFlyout.Osd
 
                 var chip = new Border
                 {
-                    Height = 32, CornerRadius = new CornerRadius(8), Padding = new Thickness(active ? 8 : 12, 0, 12, 0),
+                    Height = 32, CornerRadius = new CornerRadius(8), Padding = new Thickness(check ? 8 : 12, 0, 12, 0),
                     Margin = new Thickness(0, 0, 8, 0), Cursor = Cursors.Hand, Child = row,
                     Background = active ? _m3Track : Brushes.Transparent,
                     BorderBrush = active ? null : UiColor.Brush(pal.OutlineVariant ?? pal.Track),
                     BorderThickness = new Thickness(active ? 0 : 1),
                 };
+                fit.Add((chip, label));
                 chip.MouseLeftButtonDown += (_, e) => e.Handled = true;
                 chip.MouseLeftButtonUp += (_, e) =>
                 {
-                    if (!active) _media.SwitchTo(src.Session);
+                    if (!active) _media.Pick(src);
                     e.Handled = true;
                     ResetHideTimer();
                 };
                 _m3Chips.Children.Add(chip);
             }
+            FitSourceLabels(fit); // eine Zeile statt Umbruch
         }
     }
 }

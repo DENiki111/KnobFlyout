@@ -42,15 +42,15 @@ namespace KnobFlyout.Osd
                 Canvas.SetTop(el, -1);
                 back.Children.Add(el);
             }
-            Back(HudParts.ChamferPath(_w, _h, c, pal.Background(_targetOpacity), UiColor.Brush(pal.Edge)));
+            Back(HudParts.ChamferPath(_w, _fullH, c, pal.Background(_targetOpacity), UiColor.Brush(pal.Edge)));
             if (pal.Scan != null)
             {
                 Back(new Rectangle
                 {
-                    Width = _w, Height = _h, Fill = HudParts.Scanlines(pal.Scan), Clip = HudParts.Chamfer(_w, _h, c), IsHitTestVisible = false,
+                    Width = _w, Height = _fullH, Fill = HudParts.Scanlines(pal.Scan), Clip = HudParts.Chamfer(_w, _fullH, c), IsHitTestVisible = false,
                 });
             }
-            Back(HudParts.Brackets(_w, _h, _accent));
+            Back(HudParts.Brackets(_w, _fullH, _accent));
             var front = _shell.Child;
             _shell.Child = null;
             var layers = new Grid();
@@ -156,9 +156,9 @@ namespace KnobFlyout.Osd
         /// <summary>Feststelltasten: Schloss · NAME · Status-Schild „AN“ (grün leuchtend) bzw. „AUS“.</summary>
         private void BuildLockKeyHud(string name, bool on)
         {
-            string label = LockKeyName(_cfg, name);
+            string label = InfoName(name);
             var row = HudRow(GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
-            var icon = HudIcon(on ? LockGlyph : UnlockGlyph, on ? _fg : _sub);
+            var icon = HudIcon(InfoGlyph(on), on ? _fg : _sub);
             Cell(row, icon, 0);
             var title = HudText(HudParts.Caps(label), 17, _fg, FontWeights.Bold);
             Cell(row, title, 1);
@@ -167,7 +167,7 @@ namespace KnobFlyout.Osd
             var col = UiColor.Brush(on ? pal.On : pal.Sub);
             var status = new Grid { Width = 48, Height = 24, VerticalAlignment = VerticalAlignment.Center };
             status.Children.Add(HudParts.ChamferPath(48, 24, 6, on ? UiColor.Brush(pal.On, 0.12) : null, col));
-            var text = HudText(HudParts.Caps(on ? Loc.T("An", "On") : Loc.T("Aus", "Off")), 13, col, FontWeights.Bold);
+            var text = HudText(HudParts.Caps(InfoSub(on)), 13, col, FontWeights.Bold);
             text.HorizontalAlignment = HorizontalAlignment.Center;
             if (on) text.Effect = HudParts.Glow(col.Color, _hudGlow);
             status.Children.Add(text);

@@ -140,6 +140,25 @@ namespace KnobFlyout.Settings
             catch (InvalidOperationException) { /* nicht im selben Baum */ }
         }
 
+        /// <summary>Waagrechter Balken (Unterstrich der Reiter) gleitet von der Stelle und Breite des alten an seinen Platz.</summary>
+        public static void SlideAcross(FrameworkElement bar, FrameworkElement? oldBar, UIElement relativeTo)
+        {
+            if (!Enabled || oldBar == null || oldBar == bar || !bar.IsLoaded || !oldBar.IsLoaded || bar.ActualWidth < 1) return;
+            try
+            {
+                double dx = oldBar.TranslatePoint(new Point(), relativeTo).X - bar.TranslatePoint(new Point(), relativeTo).X;
+                var scale = new ScaleTransform(oldBar.ActualWidth / bar.ActualWidth, 1);
+                var move = new TranslateTransform(dx, 0);
+                var group = new TransformGroup();
+                group.Children.Add(scale);
+                group.Children.Add(move);
+                bar.RenderTransform = group;
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, To(1, 260));
+                move.BeginAnimation(TranslateTransform.XProperty, To(0, 260));
+            }
+            catch (InvalidOperationException) { /* nicht im selben Baum */ }
+        }
+
         // ── Navigation auf-/zuklappen ─────────────────────────────────────────
         private static int _paneVersion;
 

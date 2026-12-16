@@ -1,6 +1,6 @@
 // KnobFlyout Browser-Bridge – Hintergrund: hält die Verbindung zu KnobFlyout (ws://127.0.0.1:8975/ytb)
 // und reicht Befehle an den Player weiter, den KnobFlyout ausgewählt hat. Jeder Frame mit Player (Crunchyroll
-// und VOE spielen in iframes) bekommt eine eigene Nummer; KnobFlyout kennt sie als "tabId".
+// spielt im iframe) bekommt eine eigene Nummer; KnobFlyout kennt sie als "tabId".
 const URL = "ws://127.0.0.1:8975/ytb";
 const ports = new Map();  // Nummer -> Port des Content-Scripts
 const states = new Map(); // Nummer -> letzter gemeldeter Zustand (null = kein Player)

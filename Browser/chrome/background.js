@@ -1,6 +1,6 @@
 // KnobFlyout Browser-Bridge (Chrome) – Service Worker: hält die Verbindung zu KnobFlyout (ws://127.0.0.1:8975/ytb)
 // und reicht Befehle an den Player weiter, den KnobFlyout ausgewählt hat. Jeder Frame mit Player (Crunchyroll
-// und VOE spielen in iframes) bekommt eine eigene Nummer; KnobFlyout kennt sie als "tabId". Chrome beendet
+// spielt im iframe) bekommt eine eigene Nummer; KnobFlyout kennt sie als "tabId". Chrome beendet
 // Service Worker nach 30 s ohne Aktivität: der Herzschlag der Player-Tabs und das Ping an KnobFlyout halten ihn wach.
 const URL = "ws://127.0.0.1:8975/ytb";
 const ports = new Map();  // Nummer -> Port des Content-Scripts

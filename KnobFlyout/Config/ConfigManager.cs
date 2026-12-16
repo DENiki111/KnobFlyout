@@ -73,6 +73,9 @@ namespace KnobFlyout.Config
                 try
                 {
                     var cfg = Parse(json);
+                    _lastKeep = string.Join("|", cfg.MediaKeepApps);
+                    // Kennungen der gespeicherten Positionen (ältere ohne Kennung bekommen sie beim nächsten Speichern: dann kein Vergleich)
+                    _lastSnaps = cfg.SnapPositions.All(s => s.Id.Length > 0) ? cfg.SnapPositions.Select(s => s.Id).ToList() : null;
                     _lastGoodJson = json;
                     _diskUnreadable = false;
                     _lastError = null;
@@ -98,6 +101,22 @@ namespace KnobFlyout.Config
 
                 try
                 {
+                    // Diagnose: wer ändert die Liste der Daueranzeige? (Meldung 18.11.: per Hotkey entfernt, danach wieder drin)
+                    string keep = string.Join("|", cfg.MediaKeepApps);
+                    if (_lastKeep != null && keep != _lastKeep) Logger.Info($"Daueranzeige-Liste gespeichert: [{keep.Replace("|", ", ")}] von {Caller()}");
+                    _lastKeep = keep;
+                    // Diagnose: gespeicherte Positionen dazugekommen oder verschwunden? (Meldung: „werden manchmal gelöscht“)
+                    cfg.EnsureSnapIds();
+                    var snaps = cfg.SnapPositions.Select(s => s.Id).ToList();
+                    if (_lastSnaps != null && !snaps.SequenceEqual(_lastSnaps))
+                    {
+                        var gone = _lastSnaps.Where(id => !snaps.Contains(id)).Select(id => _lastSnaps.IndexOf(id) + 1).ToList();
+                        int added = snaps.Count(id => !_lastSnaps.Contains(id));
+                        Logger.Info($"Gespeicherte Positionen: {_lastSnaps.Count} → {snaps.Count}"
+                            + (gone.Count > 0 ? $", entfernt: Nr. {string.Join(", ", gone)}" : "") + (added > 0 ? $", neu: {added}" : "")
+                            + $" von {Caller()}");
+                    }
+                    _lastSnaps = snaps;
                     var json = JsonSerializer.Serialize(cfg, JsonOptions);
                     var tmp = ConfigFile + ".tmp";
                     File.WriteAllText(tmp, json);
@@ -109,6 +128,44 @@ namespace KnobFlyout.Config
                     Logger.Error($"save_config: {ex.Message}");
                 }
             }
+        }
+
+        /// <summary>
+        /// Lesen, ändern und speichern in einem Zug (unter derselben Sperre wie Load/Save): Wer so nur seine Felder ändert,
+        /// überschreibt keine Änderung, die eine andere Stelle zwischen dessen Laden und Speichern gemacht hat. Beispiel: Der
+        /// Profil-Hotkey lud die Config, der eigene Hotkey auf derselben Taste schaltete die Daueranzeige um, dann speicherte
+        /// der Profilwechsel seinen alten Stand – die Daueranzeige war wieder an.
+        /// </summary>
+        public static AppConfig Update(Action<AppConfig> change)
+        {
+            lock (Lock)
+            {
+                var cfg = Load();
+                change(cfg);
+                Save(cfg);
+                return cfg;
+            }
+        }
+
+        private static string? _lastKeep; // Daueranzeige-Liste beim letzten Laden/Speichern (Diagnose)
+        private static List<string>? _lastSnaps; // Kennungen der gespeicherten Positionen beim letzten Laden/Speichern (Diagnose)
+
+        /// <summary>Wer gespeichert hat: die ersten Aufrufer außerhalb von ConfigManager (ohne Async-Hüllen), z. B. „App.RunHotkeyAction“.</summary>
+        private static string Caller()
+        {
+            var names = new List<string>();
+            foreach (var f in new System.Diagnostics.StackTrace(2, false).GetFrames() ?? Array.Empty<System.Diagnostics.StackFrame>())
+            {
+                var m = f.GetMethod();
+                var type = m?.DeclaringType;
+                if (m == null || type == null || type == typeof(ConfigManager)) continue;
+                string owner = type.DeclaringType != null && type.Name.StartsWith('<') ? type.DeclaringType.Name : type.Name; // Async/Lambda → äußere Klasse
+                string name = type.Name.StartsWith('<') && type.Name.IndexOf('>') > 1 ? type.Name[1..type.Name.IndexOf('>')] : m.Name;
+                if (name is "MoveNext" or "Start" || owner.StartsWith("AsyncTaskMethodBuilder") || owner.StartsWith("Dispatcher")) continue;
+                names.Add($"{owner}.{name}");
+                if (names.Count == 3) break;
+            }
+            return names.Count > 0 ? string.Join(" < ", names) : "?";
         }
 
         private static AppConfig Parse(string json)

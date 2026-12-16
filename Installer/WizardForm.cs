@@ -116,12 +116,31 @@ namespace KnobFlyoutSetup
             _cancel.Text = L.T("Abbrechen", "Cancel");
             _back.Click += (_, __) => ShowPage(_page == Ready ? Options : _page == Folder && Updating ? UpdatePage : _page - 1);
             _next.Click += (_, __) => Next();
+            StyleAccent(_next);
             _cancel.Click += (_, __) => Close();
             AcceptButton = _next;
             return bar;
         }
 
         private static Panel Page() => new Panel();
+
+        /// <summary>Hauptknopf hervorheben: Akzentfarbe wie bei Windows 11 (weiße Schrift, 5,2:1), ausgegraut ohne Farbe.</summary>
+        private static void StyleAccent(Button b)
+        {
+            Color accent = Color.FromArgb(0x00, 0x67, 0xC0), hover = Color.FromArgb(0x19, 0x75, 0xC5), down = Color.FromArgb(0x31, 0x83, 0xCA);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.FlatAppearance.MouseOverBackColor = hover;
+            b.FlatAppearance.MouseDownBackColor = down;
+            b.UseVisualStyleBackColor = false;
+            void Apply()
+            {
+                b.BackColor = b.Enabled ? accent : SystemColors.ControlLight;
+                b.ForeColor = b.Enabled ? Color.White : SystemColors.GrayText;
+            }
+            Apply();
+            b.EnabledChanged += (_, __) => Apply();
+        }
 
         private static Label AddText(Panel page, string text, int top, int height = 0)
         {
@@ -136,12 +155,17 @@ namespace KnobFlyoutSetup
             var page = Page();
             string text = L.T(
                 $"Dieser Assistent installiert KnobFlyout {InstallEngine.Version} – Lautstärke pro App mit OSD, Media-Flyout und Profilen.\r\n\r\n" +
-                "Administratorrechte sind nicht nötig, solange der Zielordner in Ihrem Benutzerprofil liegt.\r\n\r\n" +
-                "Klicken Sie auf „Weiter“, um fortzufahren.",
+                "Administratorrechte sind nicht nötig, solange der Zielordner in Ihrem Benutzerprofil liegt.",
                 $"This wizard installs KnobFlyout {InstallEngine.Version} – per-app volume with OSD, media flyout and profiles.\r\n\r\n" +
-                "No administrator rights are needed as long as the target folder is inside your user profile.\r\n\r\n" +
-                "Click “Next” to continue.");
+                "No administrator rights are needed as long as the target folder is inside your user profile.");
             AddText(page, text, 0);
+            // So sieht es aus: echtes Media-Flyout + Lautstärke-OSD (statt nur Text)
+            var shot = typeof(WizardForm).Assembly.GetManifestResourceStream(L.En ? "welcome_en.png" : "welcome_de.png");
+            if (shot != null)
+                page.Controls.Add(new PictureBox
+                {
+                    Image = Image.FromStream(shot), SizeMode = PictureBoxSizeMode.Zoom, Height = 196, Dock = DockStyle.Bottom,
+                });
             return page;
         }
 
@@ -282,7 +306,7 @@ namespace KnobFlyoutSetup
             for (int i = 0; i < _pages.Count; i++) _pages[i].Visible = i == page;
             (string title, string subtitle) = page switch
             {
-                Welcome => (L.T("Willkommen", "Welcome"), L.T("Setup von KnobFlyout", "KnobFlyout setup")),
+                Welcome => (L.T("Jede App am Lautstärke-Knopf", "Every app on your volume knob"), L.T($"KnobFlyout {InstallEngine.Version} installieren", $"Install KnobFlyout {InstallEngine.Version}")),
                 UpdatePage => (_compare == 0 ? L.T("KnobFlyout neu installieren", "Reinstall KnobFlyout") : L.T("KnobFlyout aktualisieren", "Update KnobFlyout"),
                     L.T("Eine vorhandene Installation wurde gefunden", "An existing installation was found")),
                 Folder => (L.T("Zielordner wählen", "Choose the destination folder"), L.T("Wohin soll KnobFlyout installiert werden?", "Where should KnobFlyout be installed?")),

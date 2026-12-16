@@ -19,7 +19,11 @@ namespace KnobFlyout.Settings
     public sealed partial class SettingsWindow
     {
         private sealed record SearchEntry(string Page, string PageLabel, string Section, string Title, string? Parent, bool IsPage,
-            string[] TitleWords, string[] ContextWords, string[] BodyWords, string TitleNorm);
+            string[] TitleWords, string[] ContextWords, string[] BodyWords, string TitleNorm)
+        {
+            /// <summary>Reiter der Seite, in dem die Karte steht (−1 = Seite ohne Reiter).</summary>
+            public int Tab { get; init; } = -1;
+        }
 
         private List<SearchEntry>? _searchIndex;
         private TextBox? _settingsSearch;
@@ -37,18 +41,19 @@ namespace KnobFlyout.Settings
             var box = _settingsSearch = new TextBox
             {
                 Background = FieldBg, Foreground = Fg, BorderBrush = FieldBorder, BorderThickness = new Thickness(1),
-                Padding = new Thickness(24, 3, 6, 3), Height = 30, FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center,
+                Padding = new Thickness(10, 0, 30, 0), FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center,
             };
             System.Windows.Automation.AutomationProperties.SetName(box, T("Einstellungen durchsuchen", "Search settings"));
             var icon = new TextBlock
             {
                 Text = "", FontFamily = IconFont, FontSize = 12, Foreground = SubFg, // Search
-                Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+                Margin = new Thickness(0, 0, 11, 0), HorizontalAlignment = HorizontalAlignment.Right, // wie Windows 11: Lupe rechts
+                VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
             };
             var hint = new TextBlock
             {
                 Text = T("Suchen", "Search"), FontSize = 13, Foreground = SubFg,
-                Margin = new Thickness(27, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+                Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
             };
             var host = new Grid { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
             host.Children.Add(box);
@@ -203,12 +208,18 @@ namespace KnobFlyout.Settings
             if (_pageScroll?.Content is not Panel page) return;
 
             FrameworkElement? card = null;
-            foreach (UIElement child in page.Children)
+            foreach (var (child, tabs, tab) in PageTabs.Items(page))
             {
                 if (child is not FrameworkElement fe) continue;
+                if (hit.Tab >= 0 && tab != hit.Tab) continue; // gleich benannte Karte in einem anderen Reiter
                 var titles = CardTexts(fe).Where(t => t.IsTitle).Select(t => t.Text).ToList();
                 if (titles.Count == 0) continue;
-                if (hit.Parent == null ? titles[0] == hit.Title : titles[0] == hit.Parent && titles.Contains(hit.Title)) { card = fe; break; }
+                if (hit.Parent == null ? titles[0] == hit.Title : titles[0] == hit.Parent && titles.Contains(hit.Title))
+                {
+                    card = fe;
+                    if (tabs != null) { tabs.Select(tab, animate: false); UpdateLayout(); } // Karte steht in einem anderen Reiter
+                    break;
+                }
             }
             if (card == null) return;
 
@@ -267,20 +278,27 @@ namespace KnobFlyout.Settings
                 if (built is not Panel panel) continue;
 
                 string section = "";
-                foreach (UIElement child in panel.Children)
+                int lastTab = -1;
+                foreach (var (child, tabs, tab) in PageTabs.Items(panel))
                 {
-                    if (child is TextBlock { FontSize: 13 } st && st.FontWeight == FontWeights.SemiBold) { section = st.Text; continue; } // SectionTitle
+                    if (tab != lastTab) { section = tabs != null ? tabs.Titles[tab] : ""; lastTab = tab; } // Reiter = Abschnitt
+                    if (PageTabs.IsSectionTitle(child)) // SectionTitle, im Reiter hinter dessen Namen
+                    {
+                        string title = ((TextBlock)child).Text;
+                        section = tabs != null && title != tabs.Titles[tab] ? $"{tabs.Titles[tab]} › {title}" : title;
+                        continue;
+                    }
                     if (child is not FrameworkElement fe) continue;
                     var texts = CardTexts(fe);
                     var titles = texts.Where(t => t.IsTitle).Select(t => t.Text).Distinct().ToList();
                     if (titles.Count == 0) continue;
                     var context = Words(section).Concat(pageWords).Distinct().ToArray();
                     var body = texts.Where(t => !t.IsTitle).SelectMany(t => Words(t.Text)).Distinct().ToArray();
-                    list.Add(new SearchEntry(nav.Key, nav.Label, section, titles[0], null, false, Words(titles[0]), context, body, Normalize(titles[0])));
+                    list.Add(new SearchEntry(nav.Key, nav.Label, section, titles[0], null, false, Words(titles[0]), context, body, Normalize(titles[0])) { Tab = tab });
                     var cardWords = Words(titles[0]);
                     foreach (var sub in titles.Skip(1).Where(t => Words(t).Length > 0)) // nur echte Wörter (keine Symbole)
                         list.Add(new SearchEntry(nav.Key, nav.Label, section, sub, titles[0], false, Words(sub),
-                            context.Concat(cardWords).Distinct().ToArray(), Array.Empty<string>(), Normalize(sub)));
+                            context.Concat(cardWords).Distinct().ToArray(), Array.Empty<string>(), Normalize(sub)) { Tab = tab });
                 }
             }
             return list;

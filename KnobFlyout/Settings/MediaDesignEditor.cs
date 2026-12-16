@@ -52,6 +52,24 @@ namespace KnobFlyout.Settings
             _changed();
         };
 
+        /// <summary>Größe des ganzen Flyouts (Zoom): alles wächst gleichmäßig mit, das Design bleibt wie gestaltet.</summary>
+        public Border ZoomCard()
+        {
+            var layout = Layout;
+            int zoom = layout.Zoom > 0 ? Math.Clamp(layout.Zoom, MediaLayout.ZoomMin, MediaLayout.ZoomMax) : 100;
+            return SettingCard("", T("Größe des Flyouts", "Size of the flyout"), null, // Zoom
+                ResetSlider(SliderControl(MediaLayout.ZoomMin, MediaLayout.ZoomMax, zoom, "0' %'", Set<double>(v => layout.Zoom = (int)v == 100 ? 0 : (int)v), tick: 5, width: SliderW), 100));
+        }
+
+        /// <summary>Regler für die Größe eines Teils in % (MediaLayout.Sizes); in der schmalen Spalte der Einführung nicht.</summary>
+        private void SizeRow(StackPanel body, string label, string element, int min = MediaLayout.SizeMin, int max = MediaLayout.SizeMax)
+        {
+            if (_compact) return;
+            var layout = Layout;
+            body.Children.Add(OptionRow(label, ResetSlider(SliderControl(min, max, layout.SizeOf(element), "0' %'",
+                Set<double>(v => layout.SetSize(element, (int)v)), tick: 5, width: SliderW), 100)));
+        }
+
         // ── Bereiche ────────────────────────────────────────────────────────
 
         /// <summary>Alle Bereiche in Flyout-Reihenfolge; ↑/↓ zeichnet die Liste neu.</summary>
@@ -118,10 +136,11 @@ namespace KnobFlyout.Settings
                     glyph = "\uE71D"; // AllApps
                     title = T("App-Zeile", "App row");
                     Switch(MediaLayout.App);
+                    SizeRow(body, T("Größe", "Size"), MediaLayout.App);
                     if (Design == "custom")
                         body.Children.Add(OptionRow(T("„…“-Knopf rechts in dieser Zeile (statt bei den Knöpfen)", "“…” button on the right of this row (instead of with the buttons)"),
                             Toggle(layout.MorePos == "top", Set<bool>(v => layout.MorePos = v ? "top" : null))));
-                    else body = null;
+                    if (body.Children.Count == 0) body = null;
                     break;
                 case "info":
                     glyph = "\uE8D6"; // Audio
@@ -134,6 +153,9 @@ namespace KnobFlyout.Settings
                     Switch(MediaLayout.Progress);
                     body.Children.Add(OptionRow(T("Zeiten", "Times"),
                         Toggle(layout.Shows(MediaLayout.Times), Set<bool>(v => layout.Set(MediaLayout.Times, v)))));
+                    SizeRow(body, T("Dicke der Leiste", "Bar thickness"), MediaLayout.Progress);
+                    SizeRow(body, T("Länge der Leiste", "Bar length"), MediaLayout.ProgressLength, MediaLayout.LengthMin, 100);
+                    SizeRow(body, T("Größe der Zeiten", "Size of the times"), MediaLayout.Times);
                     break;
                 case "sources":
                     glyph = "\uE8AB"; // Switch
@@ -142,6 +164,10 @@ namespace KnobFlyout.Settings
                     Switch(MediaLayout.Sources);
                     body.Children.Add(OptionRow(T("Pause-Zeichen neben spielenden Quellen", "Pause symbol next to playing sources"),
                         Toggle(layout.Shows(MediaLayout.SourcePause), Set<bool>(v => layout.Set(MediaLayout.SourcePause, v)))));
+                    if (Design == "material") // nur Material You zeigt ein Häkchen an der gewählten Quelle
+                        body.Children.Add(OptionRow(T("Häkchen an der gewählten Quelle", "Check mark on the chosen source"),
+                            Toggle(layout.Shows(MediaLayout.SourceCheck), Set<bool>(v => layout.Set(MediaLayout.SourceCheck, v)))));
+                    SizeRow(body, T("Größe", "Size"), MediaLayout.Sources);
                     break;
                 default: // "controls"
                     glyph = "\uE768"; // Play
@@ -186,11 +212,14 @@ namespace KnobFlyout.Settings
             body.Children.Add(OptionRow(T("Platz des Covers", "Album art position"),
                 WithReset(coverCombo, () => coverCombo.SelectedIndex = Array.IndexOf(covers, baseCover))));
             body.Children.Add(OptionRow(T("Größe des Covers", "Album art size"),
-                ResetSlider(SliderControl(32, 140, Math.Clamp(layout.CoverSize > 0 ? layout.CoverSize : info.CoverSize, 32, 140), "0' px'", Set<double>(v => layout.CoverSize = (int)v), tick: 2, width: SliderW),
+                ResetSlider(SliderControl(MediaLayout.CoverMin, MediaLayout.CoverMax, Math.Clamp(layout.CoverSize > 0 ? layout.CoverSize : info.CoverSize, MediaLayout.CoverMin, MediaLayout.CoverMax),
+                    "0' px'", Set<double>(v => layout.CoverSize = (int)v), tick: 2, width: SliderW),
                     template.CoverSize > 0 ? template.CoverSize : info.CoverSize)));
             body.Children.Add(OptionRow(T("Titelgröße", "Title size"),
-                ResetSlider(SliderControl(11, 22, Math.Clamp(layout.TitleSize > 0 ? layout.TitleSize : info.TitleSize, 11, 22), "0' pt'", Set<double>(v => layout.TitleSize = (int)v), tick: 1, width: SliderW),
+                ResetSlider(SliderControl(MediaLayout.TitleMin, MediaLayout.TitleMax, Math.Clamp(layout.TitleSize > 0 ? layout.TitleSize : info.TitleSize, MediaLayout.TitleMin, MediaLayout.TitleMax),
+                    "0' pt'", Set<double>(v => layout.TitleSize = (int)v), tick: 1, width: SliderW),
                     template.TitleSize > 0 ? template.TitleSize : info.TitleSize)));
+            SizeRow(body, T("Größe des Interpreten", "Artist size"), MediaLayout.Artist);
         }
 
         /// <summary>Jeder Knopf als Kachel (in der Reihenfolge des Flyouts), dazu was das Design an Stil, Ausrichtung und Größe zulässt.</summary>
@@ -225,8 +254,10 @@ namespace KnobFlyout.Settings
                     WithReset(alignCombo, () => alignCombo.SelectedIndex = Math.Max(0, Array.IndexOf(aligns, template.ButtonsAlign ?? info.Align)))));
             }
             body.Children.Add(OptionRow(T("Größe", "Size"),
-                ResetSlider(SliderControl(70, 140, Math.Clamp(layout.ButtonSize > 0 ? layout.ButtonSize : 100, 70, 140), "0' %'", Set<double>(v => layout.ButtonSize = (int)v), tick: 5, width: SliderW),
+                ResetSlider(SliderControl(MediaLayout.ButtonMin, MediaLayout.ButtonMax, Math.Clamp(layout.ButtonSize > 0 ? layout.ButtonSize : 100, MediaLayout.ButtonMin, MediaLayout.ButtonMax),
+                    "0' %'", Set<double>(v => layout.ButtonSize = (int)v), tick: 5, width: SliderW),
                     template.ButtonSize > 0 ? template.ButtonSize : 100)));
+            SizeRow(body, T("Größe des „…“-Knopfs", "Size of the “…” button"), MediaLayout.More);
             if (Design != "custom") // beim eigenen Design steht das bei der App-Zeile
                 body.Children.Add(OptionRow(T("„…“-Knopf oben rechts (statt bei den Knöpfen)", "“…” button at the top right (instead of with the buttons)"),
                     Toggle((layout.MorePos ?? info.MorePos) == "top", Set<bool>(v => layout.MorePos = v ? "top" : "controls"))));
@@ -283,13 +314,15 @@ namespace KnobFlyout.Settings
             _ => T("Standard", "Standard"),
         };
 
-        /// <summary>Vorlage auf das gewählte Design von c anwenden: Aufbau, Elemente und Größen; Farben, Deckkraft und das Pause-Zeichen bleiben.</summary>
+        /// <summary>Vorlage auf das gewählte Design von c anwenden: Aufbau, Elemente und Größen; Farben, Deckkraft, Pause-Zeichen und Häkchen der Quellen bleiben.</summary>
         public static void ApplyTemplate(AppConfig c, string key)
         {
             var old = c.Layout();
             var layout = MediaLayout.FromTemplate(key);
             layout.Colors = old.Colors;
+            layout.Zoom = old.Zoom; // die Größe des Flyouts bleibt
             layout.Set(MediaLayout.SourcePause, old.Shows(MediaLayout.SourcePause));
+            layout.Set(MediaLayout.SourceCheck, old.Shows(MediaLayout.SourceCheck));
             c.SetLayout(layout);
         }
 
@@ -427,21 +460,23 @@ namespace KnobFlyout.Settings
             }
             string current = value;
             string lastColor = Valid(value) ? value : firstColor != null && Valid(firstColor) ? firstColor : Valid(def) ? def : "#FFFFFF";
-            var row = new Grid { Height = 32, Margin = new Thickness(0, 0, hexField ? 0 : 10, 2) };
+            // mit Hex-Feld: Farbfeld und Bild-Knopf so hoch wie das Feld (32), etwas mehr Abstand zwischen den Zeilen
+            double cell = hexField ? 32 : 26;
+            var row = new Grid { Height = 32, Margin = new Thickness(0, 0, hexField ? 0 : 10, hexField ? 6 : 2) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             for (int i = 0; i < 4; i++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(new TextBlock { Text = label, ToolTip = label, FontSize = 13, Foreground = Fg, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
 
             var swatch = new Border
             {
-                Width = 26, Height = 26, CornerRadius = new CornerRadius(6), BorderBrush = FieldBorder, BorderThickness = new Thickness(1),
+                Width = cell, Height = cell, CornerRadius = new CornerRadius(6), BorderBrush = FieldBorder, BorderThickness = new Thickness(1),
                 Cursor = System.Windows.Input.Cursors.Hand, ToolTip = T("Farbe auswählen", "Pick a color"), VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(hexField ? 8 : 0, 0, 0, 0),
             };
             var coverIcon = new TextBlock { Text = "\uE91B", FontFamily = IconFont, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }; // Photo
             var coverButton = new Border
             {
-                Width = 26, Height = 26, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Margin = new Thickness(4, 0, 0, 0), Child = coverIcon,
+                Width = cell, Height = cell, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Margin = new Thickness(4, 0, 0, 0), Child = coverIcon,
                 Cursor = System.Windows.Input.Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Visibility = cover ? Visibility.Visible : Visibility.Collapsed,
                 ToolTip = T("Farbe aus dem Cover", "Color from the album art"),
             };

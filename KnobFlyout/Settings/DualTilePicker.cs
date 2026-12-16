@@ -147,6 +147,15 @@ namespace KnobFlyout.Settings
             Changed?.Invoke(osd);
         }
 
+        /// <summary>Bildschirm-Auswahl ausblenden (gespeicherte Positionen: Bildschirme als Knöpfe außerhalb).</summary>
+        public void HideMonitorChoice() => _monitorCombo.Visibility = Visibility.Collapsed;
+
+        /// <summary>Diesen Bildschirm in den Kacheln zeigen (ändert keine Position).</summary>
+        public void ShowMonitor(string device) => _monitorCombo.SelectedIndex = ScreenTilePicker.MonitorIndexOf(_monitors, device);
+
+        /// <summary>Gerade gezeigter Bildschirm ("" = Hauptbildschirm).</summary>
+        public string Shown => _shown;
+
         /// <summary>Von außen setzen (z. B. „Position zurücksetzen“), ohne Changed auszulösen; device null = Bildschirm behalten.</summary>
         public void SetOsd(string preset, string? device = null)
         {

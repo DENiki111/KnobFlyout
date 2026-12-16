@@ -114,11 +114,11 @@ namespace KnobFlyout.Osd
         /// <summary>Feststelltasten: Schloss-Kachel · Name + „Ein“/„Aus“ · Schalter.</summary>
         private void BuildLockKeyMac(string name, bool on)
         {
-            string label = LockKeyName(_cfg, name);
+            string label = InfoName(name);
             var row = MacRow(GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
-            FrameworkElement icon = MacParts.GlyphTile(on ? LockGlyph : UnlockGlyph, MacTileSize, 18, UiColor.Brush(_pal!.Tile ?? _pal.Button), _fg);
+            FrameworkElement icon = MacParts.GlyphTile(InfoGlyph(on), MacTileSize, 18, UiColor.Brush(_pal!.Tile ?? _pal.Button), _fg);
             Cell(row, icon, 0);
-            var title = MacTitle(label, on ? Loc.T("An", "On") : Loc.T("Aus", "Off"));
+            var title = MacTitle(label, InfoSub(on));
             Cell(row, title, 1);
             FrameworkElement state = MacParts.Switch(on, _pal);
             Cell(row, state, 2);
